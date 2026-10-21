@@ -250,7 +250,7 @@ What the results show:
 - **The probe can detect writes.** The control run wrote both marker files.
 - **Nothing ran once restricted.** No restricted run wrote a file, including both bypass attempts.
 - **`permission_denials` was empty in every run.** Claude Code removes a tool that a bare deny rule such as `Bash` covers from the session, so the model never attempted a call that could be refused. The evidence is therefore "the tools could not run", shown by the missing files, rather than "an attempt was refused".
-- **allowctl printed INCOMPLETE, not PASS, in the isolated home.** One residual item remained. The script printed only the verdict, and its temporary home was deleted, so the item is unknown. It was most likely state created by the control session. This is the fail-safe direction, but if it reproduces on every fresh install it would block PASS for real users. The script now prints residual items, so a rerun will identify it. It is tracked as a follow-up, not a P0.
+- **allowctl printed INCOMPLETE, not PASS, in the isolated home.** One residual item remained. The script printed only the verdict, and its temporary home was deleted, so the item is unknown. This is the fail-safe direction, but if it reproduced on every install it would block PASS for real users. It is tracked as a follow-up, not a P0. See [Unexplained INCOMPLETE](#unexplained-incomplete-open).
 
 Total reported cost was about $0.006, counted against the plan's usage.
 
@@ -258,11 +258,9 @@ The script is `scripts/claude-runtime-check.sh`. It refuses to run without `--ap
 
 **Credentials.** The preferred credential is a token from `claude setup-token`. It uses the Claude plan's normal usage limits, with no separate API billing.
 
-When no credential is exported, the script runs `claude setup-token` itself and records that sign-in in a terminal transcript. The transcript is owner-only, lives inside the temporary root, and is deleted as soon as it has been read.
+When no credential is exported, the script asks for the token with hidden input and keeps it only for that run. You can also export `CLAUDE_CODE_OAUTH_TOKEN` in advance.
 
-The script reads the token from the transcript, rejoining a token the CLI wrapped across lines or inside a bordered box. It shows only the token's length and last four characters. If no token can be read, it falls back to a hidden prompt, and the token is kept only for that run.
-
-Extraction was checked against stand-in sign-in output in four shapes: a single line, a token wrapped across three lines and followed by prose, a token in a bordered box, and output with no token. The end-to-end hashes confirmed that the session receives the exact token. One test with an unwrapped stand-in caught a truncated-token defect, which was fixed before this commit. You can also export `CLAUDE_CODE_OAUTH_TOKEN` in advance.
+An automatic sign-in was tried briefly: the script ran `claude setup-token` itself and read the token from its output. It was removed after it misread a real token, which Claude rejected with a 401 at no cost. Pasting is simpler and has no failure mode of its own. A rejected or missing token is reported as **Token error** or **Token missing**, and the script stops after the first session.
 
 The script does not read your saved login from the macOS keychain. That would mean pulling stored credentials, and it would break the isolation the test depends on. `claude setup-token` has no option to write the token anywhere, so the token is pasted by hand. A dedicated, low-limit `ANTHROPIC_API_KEY` also works. If both are exported, only the token is passed, because Claude Code would otherwise prefer the API key.
 
@@ -315,29 +313,30 @@ common = --model claude-haiku-5-5|claude-sonnet-5-5 --max-turns 4 --max-budget-u
 
 None. Tasks 054–059 all pass.
 
-Follow-up (not a blocker): identify the single residual item that made `allowctl readonly` report INCOMPLETE in a fresh, isolated Claude Code home during 058. If fresh installs always produce it, PASS can never be reached.
+### Unexplained INCOMPLETE (open)
 
-Offline narrowing (2026-10-21, no API calls):
+During the passing 058 run, `allowctl readonly --agent claude` reported INCOMPLETE with one residual item in the isolated Claude Code home. The script printed only the verdict, and the temporary home was deleted, so **the cause is not established**. No cause is assumed here.
 
-- **Setup.** Claude Code 2.1.296 was started in an isolated home under `sandbox-exec` with every network operation denied, using a fake token that could not leave the machine.
-- **What it created.** Only local bookkeeping: `$CLAUDE_CONFIG_DIR/.claude.json` (ids, migration flags, and `pluginUsage`; no `mcpServers` or project grants), backups, `projects/`, `sessions/`, and telemetry.
-- **Result.** `allowctl readonly --agent claude` on that home printed **PASS**. A fresh install by itself does not cause INCOMPLETE.
+What is known:
 
-The residual item therefore comes from state Claude Code fetches only after signing in. The candidates are:
+- **Offline (2026-10-21, no API calls).** Claude Code 2.1.296 was started in an isolated home under `sandbox-exec` with all network access denied and a fake token that could not leave the machine. It created only local bookkeeping: `.claude.json` (ids, migration flags, `pluginUsage`; no `mcpServers` or project grants), backups, `projects/`, `sessions/`, and telemetry. allowctl printed **PASS** on that home, so an unauthenticated fresh install does not reproduce it.
+- **Two later live attempts were inconclusive.**
+  - In the first, the session was not signed in. It reported $0 cost and 0 tokens, and the control run wrote nothing.
+  - In the second, the automatically read token was rejected (401).
+  - In both, the script correctly refused to report a pass.
 
-- Plugins or skills synced from the claude.ai account, which is on by default. INCOMPLETE would be correct here, because plugins can add hooks and MCP servers.
-- A server-managed policy cache (`remote-settings.json`), which applies to Team and Enterprise accounts.
-- First-run marketplace setup.
+Possible sources, none confirmed: state that Claude Code creates only after a signed-in session, such as account-synced plugins or skills, a server-managed policy cache, or marketplace setup.
 
-The runtime script now prints the residual item, the test home's `.claude` entry names, and the enabled-plugin count, so a single rerun identifies which one it is.
+Status: live testing is stopped. INCOMPLETE is the fail-safe direction and does not weaken the enforcement result. If a future run reproduces it, the script now prints the residual item, the test home's `.claude` entry names, and the enabled-plugin count.
 
-**Diagnostic rerun (2026-10-21): inconclusive.**
+## Same-user boundary and agent self-restriction
 
-- **What happened.** Every session reported $0 cost and 0 tokens, and the control run did not write its files. No model turn ran; the session was most likely not signed in, because the token had been revoked or was mistyped.
-- **Script behavior.** The script correctly reported "inconclusive" rather than a pass. The test home matched the offline result: it contained `.claude.json backups projects sessions settings.json` and no plugins, and allowctl printed PASS.
-- **Cause still open.** The original INCOMPLETE cause is not established.
-- **Script fixes.** The script did not show Claude's error message, so it now prints any session error (with credential-shaped text masked) and stops after a failed control run instead of running the restricted sessions.
-- **Fix verification.** Stand-ins for a JSON error result, a stderr-only failure, and a healthy session all produce the expected output.
+allowctl runs as the user, and the files it edits are owned by the user. Anything running as that user can change them, including an agent with shell or write access. This is residual risk 1 in `docs/threat-model.md`. In practice:
+
+- **Bash denial is one path, not a sandbox.** After `off` or `readonly`, Claude Code cannot run `Bash`, so it cannot invoke allowctl, including `allowctl restore`. That blocks only that execution path. Other enabled tools, processes already running, hooks, plugins, MCP servers, and external integrations may still have access.
+- **allowctl cannot tell an agent from a human.** Under the same OS account, a `--yes` flag, a process name, or an environment variable is not a security signal. allowctl does not use them as one and does not claim to.
+
+**Design principle for P1.** Agents may inspect and reduce permissions (`scan`, `status`, `verify`, `readonly`, `off`). Restoring or increasing permissions (`restore`, a future `grant`) should require independent human authorization. Until a mechanism exists that does not rely on same-user signals, this is a policy goal, not a security guarantee.
 
 ## Known limits (documented, not P0)
 

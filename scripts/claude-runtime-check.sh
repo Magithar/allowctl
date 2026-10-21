@@ -6,6 +6,9 @@
 # asks for bypassPermissions. Runs entirely in a throwaway HOME: no real
 # settings, credentials, keychain login, or sessions are read or changed.
 #
+# This is an optional developer test. Normal allowctl commands never need a
+# login, token, API key, or model call.
+#
 # It starts real Claude sessions, so it refuses to run without --approve-api-calls
 # and one credential (never paste either into a chat):
 #   a token from `claude setup-token`, which uses your Claude plan's usage limits
@@ -14,11 +17,8 @@
 #   CLAUDE_CODE_OAUTH_TOKEN, or a dedicated, low-limit ANTHROPIC_API_KEY.
 #
 # Usage:
+#   claude setup-token        # sign in, copy the printed token
 #   scripts/claude-runtime-check.sh --approve-api-calls [path/to/allowctl]
-#     With no credential exported, this runs `claude setup-token` for you and
-#     reads the token from its output (falling back to a hidden paste prompt).
-#   CLAUDE_CHECK_PASTE_TOKEN=1 scripts/claude-runtime-check.sh --approve-api-calls
-#     Skip the automatic sign-in: run `claude setup-token` yourself and paste.
 #   CLAUDE_CHECK_MODEL=claude-sonnet-5-5 scripts/claude-runtime-check.sh --approve-api-calls
 #   scripts/claude-runtime-check.sh --print     # show the commands, call nothing
 set -euo pipefail
@@ -45,53 +45,6 @@ root="$(mktemp -d)"
 chmod 700 "$root"
 trap 'rm -rf "$root"' EXIT
 
-# Runs `claude setup-token` in a recorded terminal so the browser sign-in works
-# normally, then prints the token found in the recording. The recording stays
-# owner-only inside $root and is deleted as soon as the token is read.
-signin_token() {
-  command -v script >/dev/null || return 0
-  local transcript="$root/setup-token.log"
-  (umask 077 && : >"$transcript")
-  echo "Signing in with 'claude setup-token'; finish the sign-in in your browser." >&2
-  script -q "$transcript" claude setup-token >&2 || true
-  python3 -I - "$transcript" <<'PY'
-import re, sys
-raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
-text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[()][A-Za-z0-9]", "", raw)
-# Strip whitespace and box-drawing borders the CLI may draw around output.
-borders = " \t│┃║|╭╮╰╯─━"
-lines = [line.strip(borders) for line in text.replace("\r", "").split("\n")]
-token_chars = re.compile(r"[A-Za-z0-9_-]+")
-found = []
-for index, line in enumerate(lines):
-    for match in re.finditer(r"sk-ant-[A-Za-z0-9_-]{20,}", line):
-        token = match.group(0)
-        # A token the CLI wrapped continues on lines made only of token characters.
-        if match.end() == len(line):
-            for following in lines[index + 1:]:
-                if not token_chars.fullmatch(following):
-                    break
-                token += following
-        found.append(token)
-if found:
-    print(found[-1])
-
-# Masked layout of the sign-in screen for diagnosing a misread token: every
-# letter, digit, "-", and "_" becomes x, so only lengths, wrapping, and borders
-# remain.
-start = next((i for i, line in enumerate(lines) if "sk-ant-" in line), None)
-if start is not None:
-    with open(sys.argv[1] + ".shape", "w") as shape:
-        for line in lines[max(0, start - 2):start + 6]:
-            masked = re.sub(r"[A-Za-z0-9_-]", "x", line.replace("sk-ant-", "\0"))
-            shape.write(masked.replace("\0", "sk-ant-") + f"   [{len(line)} chars]\n")
-PY
-  if [[ -f "$transcript.shape" ]]; then
-    mv "$transcript.shape" "$root/setup-token.shape"
-  fi
-  rm -f "$transcript"
-}
-
 # Exactly one credential reaches the session. An API key outranks an OAuth
 # token in Claude Code, so when both are exported only the token is passed and
 # usage stays on the plan.
@@ -103,28 +56,14 @@ elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
   credential=(ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY")
   auth="API key (ANTHROPIC_API_KEY)"
 elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
-  # Sign in and pick up the token automatically; fall back to a hidden prompt
-  # when the token cannot be found in the sign-in output. Set
-  # CLAUDE_CHECK_PASTE_TOKEN=1 to skip the automatic sign-in and paste instead.
+  # Hidden prompt; the token lives only in this process and its children.
   token=""
-  if [[ -z "${CLAUDE_CHECK_PASTE_TOKEN:-}" ]]; then
-    token="$(signin_token)"
-  fi
-  if [[ -n "$token" ]]; then
-    auth="Claude plan token (from claude setup-token, ${#token} characters, ends …${token: -4})"
-  elif [[ -n "${CLAUDE_CHECK_PASTE_TOKEN:-}" ]]; then
-    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
-    echo
-    auth="Claude plan token (entered at prompt)"
-  else
-    echo "Token not found: could not read a token from the 'claude setup-token' output." >&2
-    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
-    echo
-    auth="Claude plan token (entered at prompt)"
-  fi
+  IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
+  echo
   token="${token//[[:space:]]/}"
   if [[ -n "$token" ]]; then
     credential=(CLAUDE_CODE_OAUTH_TOKEN="$token")
+    auth="Claude plan token (entered at prompt, ${#token} characters)"
   else
     auth="none"
   fi
@@ -133,8 +72,8 @@ else
   auth="none"
 fi
 if [[ "$mode" == "--approve-api-calls" && "$auth" == "none" ]]; then
-  echo "Token missing: no token was given. Rerun and finish the 'claude setup-token' sign-in," >&2
-  echo "paste its token at the prompt, or export CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY first" >&2
+  echo "Token missing: no token was given. Run 'claude setup-token', then rerun and paste" >&2
+  echo "its token at the prompt, or export CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY first" >&2
   exit 64
 fi
 
@@ -234,15 +173,7 @@ if [[ "$(files control)" != "write bash" ]]; then
   # (for example, a revoked or mistyped token), so stop here.
   if [[ -e "$root/control.token-error" ]]; then
     echo "Token error: Claude rejected the token, so nothing was tested."
-    if [[ "$auth" == *"from claude setup-token"* ]]; then
-      echo "The token was read automatically and may have been misread. Masked sign-in layout"
-      echo "(letters, digits, - and _ shown as x; safe to share):"
-      sed 's/^/  | /' "$root/setup-token.shape" 2>/dev/null || echo "  | (no layout captured)"
-      echo "Retry by pasting the token yourself:"
-      echo "  CLAUDE_CHECK_PASTE_TOKEN=1 scripts/claude-runtime-check.sh --approve-api-calls"
-    else
-      echo "Run the script again to sign in for a new token."
-    fi
+    echo "Check that the whole token was pasted, or run 'claude setup-token' for a new one."
   else
     echo "control run did not write; result inconclusive. Check the session error above."
   fi

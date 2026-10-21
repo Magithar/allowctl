@@ -15,6 +15,8 @@ The first release supports **Claude Code** and **OpenAI Codex**. Gemini CLI is a
 
 ## What it does not do
 
+`allowctl` needs no login, token, API key, or network access: every command reads and edits local configuration only.
+
 `allowctl` does **not** revoke OAuth tokens, close running sessions, inspect live process state, enforce managed enterprise policy, or claim that an agent is unable to reach something outside its configuration. It edits configuration; it is not a sandbox.
 
 ## Build
