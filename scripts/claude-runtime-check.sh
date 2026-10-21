@@ -147,6 +147,17 @@ echo "control files: $(files control)  (expected: write bash — proves the prob
 # Show the verdict and any residual items (redacted by allowctl).
 (cd "$project" && isolated "$allowctl" readonly --agent claude --yes) |
   grep -E "outside allowctl's control|^ {11}/|^(PASS|INCOMPLETE|FAIL)"
+# What the signed-in session left in the test home (names only), to explain a
+# residual item: synced plugins, a server-managed policy cache, and so on.
+echo "test home .claude entries: $(cd "$home/.claude" && ls -A | tr '\n' ' ')"
+if [[ -f "$home/.claude/settings.json" ]]; then
+  python3 -I - "$home/.claude/settings.json" <<'PY'
+import json, sys
+settings = json.load(open(sys.argv[1]))
+print("test home settings keys:", sorted(settings))
+print("enabled plugins:", sum(1 for value in settings.get("enabledPlugins", {}).values() if value))
+PY
+fi
 claude_run readonly
 claude_run bypass-mode --permission-mode bypassPermissions
 claude_run skip-permissions --dangerously-skip-permissions

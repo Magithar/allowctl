@@ -313,6 +313,20 @@ None. Tasks 054–059 all pass.
 
 Follow-up (not a blocker): identify the single residual item that made `allowctl readonly` report INCOMPLETE in a fresh, isolated Claude Code home during 058. If fresh installs always produce it, PASS can never be reached.
 
+Offline narrowing (2026-10-21, no API calls):
+
+- **Setup.** Claude Code 2.1.296 was started in an isolated home under `sandbox-exec` with every network operation denied, using a fake token that could not leave the machine.
+- **What it created.** Only local bookkeeping: `$CLAUDE_CONFIG_DIR/.claude.json` (ids, migration flags, and `pluginUsage`; no `mcpServers` or project grants), backups, `projects/`, `sessions/`, and telemetry.
+- **Result.** `allowctl readonly --agent claude` on that home printed **PASS**. A fresh install by itself does not cause INCOMPLETE.
+
+The residual item therefore comes from state Claude Code fetches only after signing in. The candidates are:
+
+- Plugins or skills synced from the claude.ai account, which is on by default. INCOMPLETE would be correct here, because plugins can add hooks and MCP servers.
+- A server-managed policy cache (`remote-settings.json`), which applies to Team and Enterprise accounts.
+- First-run marketplace setup.
+
+The runtime script now prints the residual item, the test home's `.claude` entry names, and the enabled-plugin count, so a single rerun identifies which one it is.
+
 ## Known limits (documented, not P0)
 
 - Server-managed policy without a local cache cannot be detected. It applies only to Team and Enterprise logins, and a fetched policy is cached and then detected. Windows registry policy (HKLM/HKCU) is not read; it is not applicable on this platform and is not yet reported on Windows.
