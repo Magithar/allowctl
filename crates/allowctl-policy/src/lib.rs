@@ -1,0 +1,964 @@
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use allowctl_adapters::risk::{is_delegation_tool, is_network_tool, is_shell_tool, is_write_tool};
+use allowctl_adapters::{adapter_for, adapters};
+use allowctl_core::discovery::DiscoveryContext;
+use allowctl_core::fsutil;
+use allowctl_core::id::new_id;
+use allowctl_core::models::{
+    AgentId, AgentScan, Check, EditPlan, Effect, PolicyViolation, Profile, RiskLevel, ScanReport,
+    Selection, UnknownAccess, SCHEMA_VERSION,
+};
+use allowctl_core::state::{
+    audit_event, AppliedFile, AppliedReceipt, RestoreReceipt, Snapshot, Store,
+};
+use allowctl_core::{Error, Result};
+
+#[derive(Debug, Clone)]
+pub struct PreparedPlan {
+    pub operation_id: String,
+    pub edit: EditPlan,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApplyOutcome {
+    pub operation_id: String,
+    pub snapshot: Option<Snapshot>,
+    pub receipt: Option<AppliedReceipt>,
+    pub already_compliant: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckResult {
+    pub description: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifyReport {
+    pub operation_id: String,
+    pub profile: Profile,
+    pub snapshot_id: String,
+    pub grant_ids: Option<Vec<String>>,
+    pub checks: Vec<CheckResult>,
+    pub violations: Vec<PolicyViolation>,
+    pub scan: ScanReport,
+    pub failures: usize,
+}
+
+impl VerifyReport {
+    pub fn passed(&self) -> bool {
+        self.failures == 0
+    }
+
+    pub fn residual_count(&self) -> usize {
+        self.violations
+            .iter()
+            .filter(|violation| !violation.controllable)
+            .count()
+    }
+
+    pub fn control_failures(&self) -> usize {
+        let failed_checks = self.checks.iter().filter(|check| !check.passed).count();
+        let controllable = self
+            .violations
+            .iter()
+            .filter(|violation| violation.controllable)
+            .count();
+        failed_checks + controllable
+    }
+
+    pub fn controllable_violations(&self) -> usize {
+        self.violations
+            .iter()
+            .filter(|violation| violation.controllable)
+            .count()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RestoreOutcome {
+    pub receipt: RestoreReceipt,
+    pub snapshot: Snapshot,
+}
+
+pub fn scan(ctx: &DiscoveryContext, agent: Option<AgentId>) -> Result<ScanReport> {
+    let selected: Vec<Box<dyn allowctl_adapters::AgentAdapter>> = match agent {
+        Some(agent) => vec![adapter_for(agent)],
+        None => adapters(),
+    };
+
+    let mut scans = Vec::new();
+    for adapter in selected {
+        scans.push(adapter.scan(ctx)?);
+    }
+    scans.sort_by_key(|scan| scan.agent);
+    Ok(ScanReport::new(ctx.cwd.clone(), scans))
+}
+
+pub fn build_plan(
+    ctx: &DiscoveryContext,
+    report: &ScanReport,
+    profile: Profile,
+    selection: &Selection,
+) -> Result<PreparedPlan> {
+    let mut merged = EditPlan::new(AgentId::ClaudeCode, profile);
+    merged.agents.clear();
+    let mut installed = 0usize;
+
+    for scan in report.agents.iter().filter(|agent| agent.installed) {
+        installed += 1;
+        let adapter = adapter_for(scan.agent);
+        let plan = adapter.plan(ctx, scan, profile, selection)?;
+        let label = scan.agent.display_name();
+
+        if plan.has_changes() {
+            merged.agents.push(scan.agent);
+        }
+        for action in plan.actions {
+            if merged
+                .actions
+                .iter()
+                .any(|existing| existing.path == action.path)
+            {
+                return Err(Error::policy(format!(
+                    "two adapters attempted to edit {}",
+                    action.path.display()
+                )));
+            }
+            merged.actions.push(action);
+        }
+        merged.checks.extend(plan.checks);
+        for warning in plan.warnings {
+            merged.warnings.push(format!("[{label}] {warning}"));
+        }
+        for skipped in plan.skipped {
+            merged.skipped.push(skipped);
+        }
+        if !plan.already_compliant {
+            merged.already_compliant = false;
+        }
+    }
+
+    if installed == 0 {
+        merged.already_compliant = false;
+        merged
+            .warnings
+            .push("no installed supported agents were detected".to_string());
+    }
+    if let Selection::Grants(ids) = selection {
+        let mut known = 0usize;
+        for id in ids {
+            if report.grants().any(|rule| &rule.id == id) {
+                known += 1;
+            } else {
+                merged
+                    .warnings
+                    .push(format!("grant {id} was not found in the current scan"));
+            }
+        }
+        if known == 0 {
+            return Err(Error::not_found(
+                "none of the selected grant ids exist in the current scan; run allowctl scan --json to list ids",
+            ));
+        }
+        merged.grant_ids = Some(ids.clone());
+    }
+
+    Ok(PreparedPlan {
+        operation_id: new_id("op"),
+        edit: merged,
+    })
+}
+
+pub fn apply(
+    _ctx: &DiscoveryContext,
+    store: &Store,
+    prepared: &PreparedPlan,
+) -> Result<ApplyOutcome> {
+    let edit = &prepared.edit;
+    let operation_id = prepared.operation_id.clone();
+
+    if edit.actions.is_empty() {
+        let receipt = AppliedReceipt {
+            schema_version: SCHEMA_VERSION,
+            operation_id: operation_id.clone(),
+            profile: edit.profile,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            snapshot_id: String::new(),
+            agents: edit.agents.clone(),
+            files: Vec::new(),
+            checks: edit.checks.clone(),
+            warnings: edit.warnings.clone(),
+            grant_ids: edit.grant_ids.clone(),
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        store.save_receipt(&receipt)?;
+        store.audit(&audit_event(
+            "apply-noop",
+            Some(operation_id.clone()),
+            Some(edit.profile),
+            None,
+            edit.agents.clone(),
+            Vec::new(),
+            true,
+            if edit.already_compliant {
+                "configuration already satisfies the requested profile; nothing was changed"
+            } else {
+                "no writable configuration was available; nothing was changed"
+            },
+        ))?;
+        return Ok(ApplyOutcome {
+            operation_id,
+            snapshot: None,
+            receipt: Some(receipt),
+            already_compliant: edit.already_compliant,
+        });
+    }
+
+    for action in &edit.actions {
+        validate_action_path(&action.path)?;
+    }
+
+    let paths: Vec<PathBuf> = edit
+        .actions
+        .iter()
+        .map(|action| action.path.clone())
+        .collect();
+    let snapshot = store.create_snapshot(&operation_id, edit.profile, &edit.agents, &paths)?;
+
+    for action in &edit.actions {
+        let current = fsutil::read_optional_string(&action.path)?;
+        let current_hash = current
+            .as_ref()
+            .map(|content| fsutil::sha256_hex(content.as_bytes()));
+        if current_hash != action.expected_hash {
+            let message = format!(
+                "{} changed after the scan; no files were written",
+                action.path.display()
+            );
+            store.audit(&audit_event(
+                "apply",
+                Some(operation_id.clone()),
+                Some(edit.profile),
+                Some(snapshot.id.clone()),
+                edit.agents.clone(),
+                paths.clone(),
+                false,
+                message.clone(),
+            ))?;
+            return Err(Error::conflict(&action.path, message));
+        }
+        if action.before.as_deref() != current.as_deref() {
+            let message = format!(
+                "{} no longer matches the planned input; no files were written",
+                action.path.display()
+            );
+            store.audit(&audit_event(
+                "apply",
+                Some(operation_id.clone()),
+                Some(edit.profile),
+                Some(snapshot.id.clone()),
+                edit.agents.clone(),
+                paths.clone(),
+                false,
+                message.clone(),
+            ))?;
+            return Err(Error::conflict(&action.path, message));
+        }
+    }
+
+    let mut attempted = Vec::new();
+    for action in &edit.actions {
+        attempted.push(action.path.clone());
+        let result = fsutil::atomic_write(&action.path, action.after.as_bytes(), None);
+        if let Err(error) = result {
+            let rollback = rollback_actions(&edit.actions, &attempted);
+            let message = match rollback {
+                Ok(()) => format!(
+                    "write failed: {error}; previous configuration was restored from snapshot {}",
+                    snapshot.id
+                ),
+                Err(rollback_error) => format!(
+                    "write failed: {error}; rollback also failed: {rollback_error}; restore snapshot {}",
+                    snapshot.id
+                ),
+            };
+            store.audit(&audit_event(
+                "apply",
+                Some(operation_id.clone()),
+                Some(edit.profile),
+                Some(snapshot.id.clone()),
+                edit.agents.clone(),
+                paths.clone(),
+                false,
+                message.clone(),
+            ))?;
+            return Err(Error::io(&action.path, std::io::Error::other(message)));
+        }
+    }
+
+    let mut files = Vec::new();
+    for action in &edit.actions {
+        files.push(AppliedFile {
+            path: action.path.clone(),
+            existed_before: action.before.is_some(),
+            before_hash: action
+                .before
+                .as_ref()
+                .map(|content| fsutil::sha256_hex(content.as_bytes())),
+            after_hash: fsutil::sha256_hex(action.after.as_bytes()),
+        });
+    }
+
+    let receipt = AppliedReceipt {
+        schema_version: SCHEMA_VERSION,
+        operation_id: operation_id.clone(),
+        profile: edit.profile,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        snapshot_id: snapshot.id.clone(),
+        agents: edit.agents.clone(),
+        files,
+        checks: edit.checks.clone(),
+        warnings: edit.warnings.clone(),
+        grant_ids: edit.grant_ids.clone(),
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+
+    if let Err(error) = store.save_receipt(&receipt) {
+        let rollback = rollback_actions(&edit.actions, &paths);
+        store.audit(&audit_event(
+            "apply",
+            Some(operation_id.clone()),
+            Some(edit.profile),
+            Some(snapshot.id.clone()),
+            edit.agents.clone(),
+            paths.clone(),
+            false,
+            format!(
+                "could not write applied receipt: {error}; rollback: {}",
+                if rollback.is_ok() {
+                    "succeeded"
+                } else {
+                    "failed"
+                }
+            ),
+        ))?;
+        return Err(error);
+    }
+
+    store.audit(&audit_event(
+        "apply",
+        Some(operation_id.clone()),
+        Some(edit.profile),
+        Some(snapshot.id.clone()),
+        edit.agents.clone(),
+        paths,
+        true,
+        format!("applied {} configuration edit(s)", edit.actions.len()),
+    ))?;
+
+    Ok(ApplyOutcome {
+        operation_id,
+        snapshot: Some(snapshot),
+        receipt: Some(receipt),
+        already_compliant: false,
+    })
+}
+
+pub fn verify(ctx: &DiscoveryContext, store: &Store) -> Result<VerifyReport> {
+    let receipt = store.latest_receipt()?.ok_or_else(|| {
+        Error::not_found(
+            "no applied operation was recorded; run allowctl off or allowctl readonly first",
+        )
+    })?;
+
+    let mut checks = Vec::new();
+    for check in &receipt.checks {
+        checks.push(evaluate_check(check));
+    }
+
+    let report = scan(ctx, None)?;
+    let violations = match &receipt.grant_ids {
+        Some(ids) => grant_violations(&report, ids),
+        None => policy_violations(&report, receipt.profile),
+    };
+    let failed_checks = checks.iter().filter(|check| !check.passed).count();
+    let failures = failed_checks + violations.len();
+    store.save_scan(&report)?;
+
+    store.audit(&audit_event(
+        "verify",
+        Some(receipt.operation_id.clone()),
+        Some(receipt.profile),
+        Some(receipt.snapshot_id.clone()),
+        receipt.agents.clone(),
+        receipt.files.iter().map(|file| file.path.clone()).collect(),
+        failures == 0,
+        format!(
+            "{} failed check(s), {} policy violation(s)",
+            failed_checks,
+            violations.len()
+        ),
+    ))?;
+
+    Ok(VerifyReport {
+        operation_id: receipt.operation_id,
+        profile: receipt.profile,
+        snapshot_id: receipt.snapshot_id,
+        grant_ids: receipt.grant_ids,
+        checks,
+        violations,
+        scan: report,
+        failures,
+    })
+}
+
+pub fn restore(
+    _ctx: &DiscoveryContext,
+    store: &Store,
+    snapshot_id: Option<&str>,
+    force: bool,
+) -> Result<RestoreOutcome> {
+    let snapshot = match snapshot_id {
+        Some(id) => store.load_snapshot(id)?,
+        None => store
+            .latest_snapshot()?
+            .ok_or_else(|| Error::not_found("no snapshots are available to restore"))?,
+    };
+
+    let receipt = store.latest_receipt()?;
+    let expected_after: BTreeMap<PathBuf, String> = match receipt {
+        Some(receipt) if receipt.snapshot_id == snapshot.id => receipt
+            .files
+            .into_iter()
+            .map(|file| (file.path, file.after_hash))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+
+    let receipt_matches = !expected_after.is_empty();
+    let mut conflicts = Vec::new();
+    for file in &snapshot.files {
+        let current = fsutil::read_optional_string(&file.path)?;
+        let current_hash = current
+            .as_ref()
+            .map(|content| fsutil::sha256_hex(content.as_bytes()));
+        if current_hash == file.sha256 {
+            continue;
+        }
+        if fsutil::is_symlink(&file.path) {
+            return Err(Error::unsafe_path(
+                &file.path,
+                "refusing to restore through a symbolic link",
+            ));
+        }
+        if !force {
+            let matches_applied = expected_after
+                .get(&file.path)
+                .map(|hash| current_hash.as_deref() == Some(hash.as_str()))
+                .unwrap_or(false);
+            if !receipt_matches || !matches_applied {
+                conflicts.push(file.path.clone());
+            }
+        }
+    }
+
+    if !conflicts.is_empty() {
+        return Err(Error::conflict(
+            &conflicts[0],
+            format!(
+                "{} file(s) changed since the snapshot was applied; use --force to overwrite: {}",
+                conflicts.len(),
+                conflicts
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+
+    let mut pre_restore = Vec::new();
+    for file in &snapshot.files {
+        let current = fsutil::read_optional_string(&file.path)?;
+        pre_restore.push((file.path.clone(), current));
+    }
+
+    let mut attempted = Vec::new();
+    for file in &snapshot.files {
+        if fsutil::is_symlink(&file.path) {
+            return Err(Error::unsafe_path(
+                &file.path,
+                "refusing to restore through a symbolic link",
+            ));
+        }
+        attempted.push(file.path.clone());
+        let result = if file.existed {
+            let bytes = store.snapshot_file_bytes(&snapshot, file)?;
+            fsutil::atomic_write(&file.path, &bytes, file.mode)
+        } else {
+            fsutil::remove_regular_file(&file.path)
+        };
+        if let Err(error) = result {
+            let rollback = rollback_restore(&pre_restore, &attempted);
+            return Err(Error::io(
+                &file.path,
+                std::io::Error::other(format!(
+                    "restore failed: {error}; rollback {}",
+                    if rollback.is_ok() {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    }
+                )),
+            ));
+        }
+    }
+
+    let mut files = Vec::new();
+    for file in &snapshot.files {
+        let before = pre_restore
+            .iter()
+            .find(|(path, _)| path == &file.path)
+            .and_then(|(_, content)| content.clone());
+        files.push(AppliedFile {
+            path: file.path.clone(),
+            existed_before: before.is_some(),
+            before_hash: before
+                .as_ref()
+                .map(|content| fsutil::sha256_hex(content.as_bytes())),
+            after_hash: file.sha256.clone().unwrap_or_else(|| "removed".to_string()),
+        });
+    }
+
+    let restore = RestoreReceipt {
+        schema_version: SCHEMA_VERSION,
+        id: new_id("restore"),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        source_operation_id: snapshot.operation_id.clone(),
+        snapshot_id: snapshot.id.clone(),
+        files,
+        forced: force,
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    store.save_restore(&restore)?;
+
+    store.audit(&audit_event(
+        "restore",
+        Some(snapshot.operation_id.clone()),
+        Some(snapshot.profile),
+        Some(snapshot.id.clone()),
+        snapshot.agents.clone(),
+        snapshot
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect(),
+        true,
+        format!(
+            "restored snapshot {}{}",
+            snapshot.id,
+            if force { " (forced)" } else { "" }
+        ),
+    ))?;
+
+    Ok(RestoreOutcome {
+        receipt: restore,
+        snapshot,
+    })
+}
+
+pub fn evaluate_check(check: &Check) -> CheckResult {
+    let description = check.describe();
+    match evaluate_check_inner(check) {
+        Ok(detail) => CheckResult {
+            description,
+            passed: true,
+            detail,
+        },
+        Err(detail) => CheckResult {
+            description,
+            passed: false,
+            detail,
+        },
+    }
+}
+
+fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
+    match check {
+        Check::JsonValueEquals {
+            path,
+            pointer,
+            expected,
+        } => {
+            let value = read_json(path)?;
+            match value.pointer(pointer) {
+                Some(actual) if actual == expected => Ok(format!("found {actual}")),
+                Some(actual) => Err(format!("expected {expected}, found {actual}")),
+                None => Err(format!("missing JSON pointer {pointer}")),
+            }
+        }
+        Check::JsonArrayExcludes {
+            path,
+            pointer,
+            needle,
+        } => {
+            let value = read_json(path)?;
+            let Some(actual) = value.pointer(pointer) else {
+                return Ok("rule array is absent".to_string());
+            };
+            let array = actual
+                .as_array()
+                .ok_or_else(|| format!("{pointer} is not an array"))?;
+            if array.iter().any(|item| item.as_str() == Some(needle)) {
+                Err(format!("{needle:?} is still present"))
+            } else {
+                Ok(format!("{needle:?} is absent"))
+            }
+        }
+        Check::JsonArrayContains {
+            path,
+            pointer,
+            needle,
+        } => {
+            let value = read_json(path)?;
+            let Some(actual) = value.pointer(pointer) else {
+                return Err(format!("missing JSON pointer {pointer}"));
+            };
+            let array = actual
+                .as_array()
+                .ok_or_else(|| format!("{pointer} is not an array"))?;
+            if array.iter().any(|item| item.as_str() == Some(needle)) {
+                Ok(format!("{needle:?} is present"))
+            } else {
+                Err(format!("{needle:?} is missing"))
+            }
+        }
+        Check::TomlValueEquals {
+            path,
+            key,
+            expected,
+        } => {
+            let value = read_toml(path)?;
+            let segments: Vec<&str> = key.split('.').collect();
+            let actual =
+                toml_path(&value, &segments).ok_or_else(|| format!("missing TOML key {key}"))?;
+            compare_toml(actual, expected)
+        }
+        Check::TomlPathEquals {
+            path,
+            segments,
+            expected,
+        } => {
+            let value = read_toml(path)?;
+            let actual = toml_path(&value, segments)
+                .ok_or_else(|| format!("missing TOML key {}", segments.join(".")))?;
+            compare_toml(actual, expected)
+        }
+        Check::TomlArrayExcludes {
+            path,
+            segments,
+            needle,
+        } => {
+            let value = read_toml(path)?;
+            let Some(actual) = toml_path(&value, segments) else {
+                return Ok("array is absent".to_string());
+            };
+            let array = actual
+                .as_array()
+                .ok_or_else(|| format!("{} is not an array", segments.join(".")))?;
+            if array.iter().any(|item| item.as_str() == Some(needle)) {
+                Err(format!("{needle:?} is still present"))
+            } else {
+                Ok(format!("{needle:?} is absent"))
+            }
+        }
+    }
+}
+
+fn read_json(path: &Path) -> std::result::Result<serde_json::Value, String> {
+    let content = fsutil::read_to_string(path).map_err(|error| error.to_string())?;
+    serde_json::from_str(&content).map_err(|error| error.to_string())
+}
+
+fn read_toml(path: &Path) -> std::result::Result<toml::Value, String> {
+    let content = fsutil::read_to_string(path).map_err(|error| error.to_string())?;
+    toml::from_str(&content).map_err(|error| error.to_string())
+}
+
+fn toml_path<'a>(value: &'a toml::Value, segments: &[impl AsRef<str>]) -> Option<&'a toml::Value> {
+    let mut current = value;
+    for segment in segments {
+        current = current.get(segment.as_ref())?;
+    }
+    Some(current)
+}
+
+fn compare_toml(value: &toml::Value, expected: &str) -> std::result::Result<String, String> {
+    let actual = match value {
+        toml::Value::String(value) => value.clone(),
+        toml::Value::Boolean(value) => value.to_string(),
+        toml::Value::Integer(value) => value.to_string(),
+        toml::Value::Float(value) => value.to_string(),
+        other => other.to_string(),
+    };
+    if actual == expected {
+        Ok(format!("found {actual}"))
+    } else {
+        Err(format!("expected {expected}, found {actual}"))
+    }
+}
+
+pub fn policy_violations(report: &ScanReport, profile: Profile) -> Vec<PolicyViolation> {
+    let mut violations = Vec::new();
+    for scan in report.agents.iter().filter(|agent| agent.installed) {
+        match scan.agent {
+            AgentId::ClaudeCode => claude_violations(scan, profile, &mut violations),
+            AgentId::Codex => codex_violations(scan, profile, &mut violations),
+            AgentId::GeminiCli => {}
+        }
+    }
+    violations.sort_by(|a, b| {
+        b.severity
+            .rank()
+            .cmp(&a.severity.rank())
+            .then_with(|| a.agent.cmp(&b.agent))
+            .then_with(|| a.description.cmp(&b.description))
+    });
+    violations
+}
+
+fn grant_violations(report: &ScanReport, grant_ids: &[String]) -> Vec<PolicyViolation> {
+    let mut violations = Vec::new();
+    for rule in report
+        .grants()
+        .filter(|rule| grant_ids.iter().any(|id| id == &rule.id))
+    {
+        violations.push(
+            PolicyViolation::new(
+                rule.agent,
+                rule.risk.level.max(RiskLevel::High),
+                format!(
+                    "selected grant remains enabled: {} ({})",
+                    rule.raw, rule.scope
+                ),
+                Some(rule.source_path.clone()),
+            )
+            .controllable(rule.controllable),
+        );
+    }
+    violations
+}
+
+fn claude_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<PolicyViolation>) {
+    if let Some(mode) = scan.settings.get("defaultMode") {
+        if matches!(mode.as_str(), "bypassPermissions" | "acceptEdits") {
+            violations.push(
+                PolicyViolation::new(
+                    AgentId::ClaudeCode,
+                    if mode == "bypassPermissions" {
+                        RiskLevel::Critical
+                    } else {
+                        RiskLevel::High
+                    },
+                    format!("permission mode remains '{mode}'"),
+                    scan.setting_sources.get("defaultMode").cloned(),
+                )
+                .controllable(setting_is_controllable(scan, "defaultMode")),
+            );
+        }
+    }
+
+    for rule in scan.permissions.iter() {
+        if !rule.effective || !matches!(rule.effect, Effect::Allow | Effect::Ask) {
+            continue;
+        }
+        let dangerous = if rule.pool == "mcp_server" {
+            rule.risk.level.is_at_least(RiskLevel::High)
+        } else if rule.pool == "additional_directories" {
+            profile == Profile::Off
+        } else {
+            rule.risk.level == RiskLevel::Critical
+                || is_shell_tool(&rule.tool)
+                || is_write_tool(&rule.tool)
+                || is_delegation_tool(&rule.tool)
+                || rule.pool == "mcp"
+                || (profile == Profile::Off && is_network_tool(&rule.tool))
+        };
+        if !dangerous {
+            continue;
+        }
+        violations.push(
+            PolicyViolation::new(
+                AgentId::ClaudeCode,
+                rule.risk.level.max(RiskLevel::High),
+                format!(
+                    "{} permission remains: {} ({})",
+                    rule.effect, rule.raw, rule.scope
+                ),
+                Some(rule.source_path.clone()),
+            )
+            .controllable(rule.controllable),
+        );
+    }
+}
+
+fn setting_is_controllable(scan: &AgentScan, key: &str) -> bool {
+    scan.setting_sources
+        .get(key)
+        .and_then(|path| scan.sources.iter().find(|source| &source.path == path))
+        .map(|source| source.mutable)
+        .unwrap_or(true)
+}
+
+fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<PolicyViolation>) {
+    let approval = scan.settings.get("approval_policy").map(String::as_str);
+    if profile == Profile::Off && approval != Some("untrusted") {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::Codex,
+                RiskLevel::High,
+                format!(
+                    "approval_policy is {} instead of untrusted",
+                    approval.unwrap_or("unset")
+                ),
+                scan.setting_sources.get("approval_policy").cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "approval_policy")),
+        );
+    }
+    let sandbox = scan.settings.get("sandbox_mode").map(String::as_str);
+    if sandbox != Some("read-only") {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::Codex,
+                RiskLevel::High,
+                format!(
+                    "sandbox_mode is {} instead of read-only",
+                    sandbox.unwrap_or("unset")
+                ),
+                scan.setting_sources.get("sandbox_mode").cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "sandbox_mode")),
+        );
+    }
+    let network = scan.settings.get("network_access").map(String::as_str);
+    if network != Some("false") {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::Codex,
+                RiskLevel::High,
+                format!(
+                    "sandbox_workspace_write.network_access is {} instead of false",
+                    network.unwrap_or("unset")
+                ),
+                scan.setting_sources.get("network_access").cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "network_access")),
+        );
+    }
+
+    for rule in scan.permissions.iter() {
+        if !rule.effective || !rule.is_grant() {
+            continue;
+        }
+        let dangerous = match rule.pool.as_str() {
+            "mcp_server" => true,
+            "writable_root" => true,
+            "trust_level" => profile == Profile::Off,
+            "plugin" => false,
+            _ => false,
+        };
+        if dangerous {
+            violations.push(
+                PolicyViolation::new(
+                    AgentId::Codex,
+                    rule.risk.level.max(RiskLevel::High),
+                    format!("{} remains enabled: {}", rule.tool, rule.raw),
+                    Some(rule.source_path.clone()),
+                )
+                .controllable(rule.controllable),
+            );
+        }
+    }
+}
+
+fn validate_action_path(path: &Path) -> Result<()> {
+    if !path.is_absolute() {
+        return Err(Error::unsafe_path(
+            path,
+            "configuration path must be absolute",
+        ));
+    }
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(Error::unsafe_path(
+            path,
+            "configuration path must not contain '..'",
+        ));
+    }
+    fsutil::ensure_mutable_target(path)
+}
+
+fn rollback_actions(
+    actions: &[allowctl_core::models::FileAction],
+    attempted: &[PathBuf],
+) -> Result<()> {
+    let mut first_error = None;
+    for path in attempted {
+        let Some(action) = actions.iter().find(|action| &action.path == path) else {
+            continue;
+        };
+        let result = match &action.before {
+            Some(before) => fsutil::atomic_write(path, before.as_bytes(), None),
+            None => fsutil::remove_regular_file(path),
+        };
+        if let Err(error) = result {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn rollback_restore(
+    pre_restore: &[(PathBuf, Option<String>)],
+    attempted: &[PathBuf],
+) -> Result<()> {
+    let mut first_error = None;
+    for path in attempted {
+        let Some((_, before)) = pre_restore.iter().find(|(candidate, _)| candidate == path) else {
+            continue;
+        };
+        let result = match before {
+            Some(before) => fsutil::atomic_write(path, before.as_bytes(), None),
+            None => fsutil::remove_regular_file(path),
+        };
+        if let Err(error) = result {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+pub fn unknown_access_for(report: &ScanReport) -> Vec<UnknownAccess> {
+    report
+        .agents
+        .iter()
+        .flat_map(|agent| agent.coverage.unknown_access.clone())
+        .collect()
+}
