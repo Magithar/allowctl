@@ -14,8 +14,9 @@
 #   CLAUDE_CODE_OAUTH_TOKEN, or a dedicated, low-limit ANTHROPIC_API_KEY.
 #
 # Usage:
-#   claude setup-token        # sign in, copy the printed token
 #   scripts/claude-runtime-check.sh --approve-api-calls [path/to/allowctl]
+#     With no credential exported, this runs `claude setup-token` for you and
+#     reads the token from its output (falling back to a hidden paste prompt).
 #   CLAUDE_CHECK_MODEL=claude-sonnet-5-5 scripts/claude-runtime-check.sh --approve-api-calls
 #   scripts/claude-runtime-check.sh --print     # show the commands, call nothing
 set -euo pipefail
@@ -38,6 +39,44 @@ if [[ "$mode" != "--approve-api-calls" && "$mode" != "--print" ]]; then
   echo "refusing to run: pass --approve-api-calls (paid API calls) or --print" >&2
   exit 64
 fi
+root="$(mktemp -d)"
+chmod 700 "$root"
+trap 'rm -rf "$root"' EXIT
+
+# Runs `claude setup-token` in a recorded terminal so the browser sign-in works
+# normally, then prints the token found in the recording. The recording stays
+# owner-only inside $root and is deleted as soon as the token is read.
+signin_token() {
+  command -v script >/dev/null || return 0
+  local transcript="$root/setup-token.log"
+  (umask 077 && : >"$transcript")
+  echo "Signing in with 'claude setup-token'; finish the sign-in in your browser." >&2
+  script -q "$transcript" claude setup-token >&2 || true
+  python3 -I - "$transcript" <<'PY'
+import re, sys
+raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[()][A-Za-z0-9]", "", raw)
+# Strip whitespace and box-drawing borders the CLI may draw around output.
+borders = " \t│┃║|╭╮╰╯─━"
+lines = [line.strip(borders) for line in text.replace("\r", "").split("\n")]
+token_chars = re.compile(r"[A-Za-z0-9_-]+")
+found = []
+for index, line in enumerate(lines):
+    for match in re.finditer(r"sk-ant-[A-Za-z0-9_-]{20,}", line):
+        token = match.group(0)
+        # A token the CLI wrapped continues on lines made only of token characters.
+        if match.end() == len(line):
+            for following in lines[index + 1:]:
+                if not token_chars.fullmatch(following):
+                    break
+                token += following
+        found.append(token)
+if found:
+    print(found[-1])
+PY
+  rm -f "$transcript"
+}
+
 # Exactly one credential reaches the session. An API key outranks an OAuth
 # token in Claude Code, so when both are exported only the token is passed and
 # usage stays on the plan.
@@ -49,14 +88,20 @@ elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
   credential=(ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY")
   auth="API key (ANTHROPIC_API_KEY)"
 elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
-  # Hidden prompt; the token lives only in this process and its children.
-  token=""
-  IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
-  echo
+  # Sign in and pick up the token automatically; fall back to a hidden prompt
+  # when the token cannot be found in the sign-in output.
+  token="$(signin_token)"
+  if [[ -n "$token" ]]; then
+    auth="Claude plan token (from claude setup-token, ${#token} characters, ends …${token: -4})"
+  else
+    echo "Could not read the token from the sign-in output." >&2
+    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
+    echo
+    auth="Claude plan token (entered at prompt)"
+  fi
   token="${token//[[:space:]]/}"
   if [[ -n "$token" ]]; then
     credential=(CLAUDE_CODE_OAUTH_TOKEN="$token")
-    auth="Claude plan token (entered at prompt)"
   else
     auth="none"
   fi
@@ -70,13 +115,11 @@ if [[ "$mode" == "--approve-api-calls" && "$auth" == "none" ]]; then
   exit 64
 fi
 
-root="$(mktemp -d)"
 home="$root/home"
 project="$root/project"
 state="$root/state"
 mkdir -p "$home/.claude" "$project"
 git -C "$project" init -q
-trap 'rm -rf "$root"' EXIT
 
 # Permissive starting point: standing approvals plus an auto-approving mode.
 cat >"$home/.claude/settings.json" <<'JSON'

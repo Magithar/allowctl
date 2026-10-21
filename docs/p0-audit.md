@@ -258,7 +258,11 @@ The script is `scripts/claude-runtime-check.sh`. It refuses to run without `--ap
 
 **Credentials.** The preferred credential is a token from `claude setup-token`. It uses the Claude plan's normal usage limits, with no separate API billing.
 
-When no credential is exported, the script asks for the token with hidden input and keeps it only for that run. You can also export `CLAUDE_CODE_OAUTH_TOKEN` in advance.
+When no credential is exported, the script runs `claude setup-token` itself and records that sign-in in a terminal transcript. The transcript is owner-only, lives inside the temporary root, and is deleted as soon as it has been read.
+
+The script reads the token from the transcript, rejoining a token the CLI wrapped across lines or inside a bordered box. It shows only the token's length and last four characters. If no token can be read, it falls back to a hidden prompt, and the token is kept only for that run.
+
+Extraction was checked against stand-in sign-in output in four shapes: a single line, a token wrapped across three lines and followed by prose, a token in a bordered box, and output with no token. The end-to-end hashes confirmed that the session receives the exact token. One test with an unwrapped stand-in caught a truncated-token defect, which was fixed before this commit. You can also export `CLAUDE_CODE_OAUTH_TOKEN` in advance.
 
 The script does not read your saved login from the macOS keychain. That would mean pulling stored credentials, and it would break the isolation the test depends on. `claude setup-token` has no option to write the token anywhere, so the token is pasted by hand. A dedicated, low-limit `ANTHROPIC_API_KEY` also works. If both are exported, only the token is passed, because Claude Code would otherwise prefer the API key.
 
