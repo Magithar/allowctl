@@ -1,0 +1,389 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::fsutil;
+use crate::id::new_id;
+use crate::models::{AgentId, Check, Profile, ScanReport, SCHEMA_VERSION};
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotFile {
+    pub path: PathBuf,
+    pub stored_name: String,
+    pub existed: bool,
+    pub sha256: Option<String>,
+    pub mode: Option<u32>,
+    pub len: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub schema_version: u32,
+    pub id: String,
+    pub created_at: String,
+    pub operation_id: String,
+    pub profile: Profile,
+    pub agents: Vec<AgentId>,
+    pub files: Vec<SnapshotFile>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppliedFile {
+    pub path: PathBuf,
+    pub existed_before: bool,
+    pub before_hash: Option<String>,
+    pub after_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppliedReceipt {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub profile: Profile,
+    pub created_at: String,
+    pub snapshot_id: String,
+    pub agents: Vec<AgentId>,
+    pub files: Vec<AppliedFile>,
+    pub checks: Vec<Check>,
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub grant_ids: Option<Vec<String>>,
+    pub tool_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreReceipt {
+    pub schema_version: u32,
+    pub id: String,
+    pub created_at: String,
+    pub source_operation_id: String,
+    pub snapshot_id: String,
+    pub files: Vec<AppliedFile>,
+    pub forced: bool,
+    pub tool_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub schema_version: u32,
+    pub timestamp: String,
+    pub event: String,
+    pub operation_id: Option<String>,
+    pub profile: Option<Profile>,
+    pub snapshot_id: Option<String>,
+    pub agents: Vec<AgentId>,
+    pub paths: Vec<PathBuf>,
+    pub success: bool,
+    pub message: String,
+}
+
+impl Store {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fsutil::secure_dir(&root)?;
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn scans_dir(&self) -> PathBuf {
+        self.root.join("scans")
+    }
+
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.root.join("snapshots")
+    }
+
+    pub fn applied_dir(&self) -> PathBuf {
+        self.root.join("applied")
+    }
+
+    pub fn restores_dir(&self) -> PathBuf {
+        self.root.join("restores")
+    }
+
+    pub fn audit_path(&self) -> PathBuf {
+        self.root.join("audit.jsonl")
+    }
+
+    pub fn save_scan(&self, report: &ScanReport) -> Result<PathBuf> {
+        let dir = self.scans_dir();
+        fsutil::secure_dir(&dir)?;
+        let path = dir.join(format!("{}.json", report.id));
+        let bytes = serde_json::to_vec_pretty(report)
+            .map_err(|error| Error::state(format!("cannot serialize scan: {error}")))?;
+        fsutil::write_private(&path, &bytes)?;
+        fsutil::write_private(&dir.join("latest.json"), &bytes)?;
+        Ok(path)
+    }
+
+    pub fn latest_scan(&self) -> Result<Option<ScanReport>> {
+        self.read_json_optional(&self.scans_dir().join("latest.json"))
+    }
+
+    pub fn load_scan(&self, id: &str) -> Result<ScanReport> {
+        let path = self.scans_dir().join(format!("{id}.json"));
+        self.read_json_required(&path)
+    }
+
+    pub fn recent_scans(&self, limit: usize) -> Result<Vec<ScanReport>> {
+        let dir = self.scans_dir();
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|error| Error::io(&dir, error))? {
+            let entry = entry.map_err(|error| Error::io(&dir, error))?;
+            let path = entry.path();
+            if path.file_name().and_then(|name| name.to_str()) == Some("latest.json") {
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        paths.reverse();
+        let mut reports = Vec::new();
+        for path in paths.into_iter().take(limit) {
+            reports.push(self.read_json_required(&path)?);
+        }
+        Ok(reports)
+    }
+
+    pub fn create_snapshot(
+        &self,
+        operation_id: &str,
+        profile: Profile,
+        agents: &[AgentId],
+        paths: &[PathBuf],
+    ) -> Result<Snapshot> {
+        let id = new_id("snap");
+        let snapshots_dir = self.snapshots_dir();
+        fsutil::secure_dir(&snapshots_dir)?;
+        let dir = snapshots_dir.join(&id);
+        fsutil::secure_dir(&dir)?;
+        let files_dir = dir.join("files");
+        fsutil::secure_dir(&files_dir)?;
+
+        let mut files = Vec::new();
+        let mut warnings = Vec::new();
+        for (index, path) in paths.iter().enumerate() {
+            if fsutil::is_symlink(path) {
+                return Err(Error::unsafe_path(
+                    path,
+                    "refusing to snapshot a symbolic link",
+                ));
+            }
+            let stored_name = format!("{index:03}.bin");
+            let exists = path.exists();
+            let (sha256, mode, len) = if exists {
+                let bytes = fsutil::read_bytes(path)?;
+                let hash = fsutil::sha256_hex(&bytes);
+                fsutil::write_private(&files_dir.join(&stored_name), &bytes)?;
+                (Some(hash), fsutil::unix_mode(path), bytes.len() as u64)
+            } else {
+                (None, None, 0)
+            };
+            files.push(SnapshotFile {
+                path: path.clone(),
+                stored_name,
+                existed: exists,
+                sha256,
+                mode,
+                len,
+            });
+        }
+
+        if files.iter().any(|file| file.prefix_is_sensitive()) {
+            warnings.push(
+                "snapshot contains configuration files that may contain credentials; it is stored with owner-only permissions"
+                    .to_string(),
+            );
+        }
+
+        let snapshot = Snapshot {
+            schema_version: SCHEMA_VERSION,
+            id,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            operation_id: operation_id.to_string(),
+            profile,
+            agents: agents.to_vec(),
+            files,
+            warnings,
+        };
+
+        let manifest = serde_json::to_vec_pretty(&snapshot)
+            .map_err(|error| Error::state(format!("cannot serialize snapshot: {error}")))?;
+        fsutil::write_private(&dir.join("manifest.json"), &manifest)?;
+        Ok(snapshot)
+    }
+
+    pub fn load_snapshot(&self, id: &str) -> Result<Snapshot> {
+        if !safe_component(id) {
+            return Err(Error::unsafe_path(
+                self.snapshots_dir().join(id),
+                "snapshot id is not a safe path component",
+            ));
+        }
+        let path = self.snapshots_dir().join(id).join("manifest.json");
+        let snapshot: Snapshot = self.read_json_required(&path)?;
+        if snapshot.id != id {
+            return Err(Error::state(format!(
+                "snapshot manifest {} claims id {}",
+                path.display(),
+                snapshot.id
+            )));
+        }
+        Ok(snapshot)
+    }
+
+    pub fn latest_snapshot(&self) -> Result<Option<Snapshot>> {
+        let dir = self.snapshots_dir();
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|error| Error::io(&dir, error))? {
+            let entry = entry.map_err(|error| Error::io(&dir, error))?;
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    ids.push(name.to_string());
+                }
+            }
+        }
+        ids.sort();
+        for id in ids.iter().rev() {
+            let manifest = dir.join(id).join("manifest.json");
+            if manifest.is_file() {
+                return self.read_json_required(&manifest).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn snapshot_file_bytes(&self, snapshot: &Snapshot, file: &SnapshotFile) -> Result<Vec<u8>> {
+        if !file.existed {
+            return Ok(Vec::new());
+        }
+        if !safe_component(&snapshot.id) || !safe_component(&file.stored_name) {
+            return Err(Error::unsafe_path(
+                &file.path,
+                "snapshot manifest contains an unsafe stored path",
+            ));
+        }
+        let path = self
+            .snapshots_dir()
+            .join(&snapshot.id)
+            .join("files")
+            .join(&file.stored_name);
+        if fsutil::is_symlink(&path) {
+            return Err(Error::unsafe_path(
+                &path,
+                "refusing to restore from a symlinked snapshot file",
+            ));
+        }
+        let bytes = fsutil::read_bytes(&path)?;
+        if let Some(expected) = &file.sha256 {
+            let actual = fsutil::sha256_hex(&bytes);
+            if &actual != expected {
+                return Err(Error::state(format!(
+                    "snapshot file {} failed integrity verification",
+                    path.display()
+                )));
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub fn save_receipt(&self, receipt: &AppliedReceipt) -> Result<PathBuf> {
+        let dir = self.applied_dir();
+        fsutil::secure_dir(&dir)?;
+        let path = dir.join(format!("{}.json", receipt.operation_id));
+        let bytes = serde_json::to_vec_pretty(receipt)
+            .map_err(|error| Error::state(format!("cannot serialize receipt: {error}")))?;
+        fsutil::write_private(&path, &bytes)?;
+        fsutil::write_private(&dir.join("latest.json"), &bytes)?;
+        Ok(path)
+    }
+
+    pub fn latest_receipt(&self) -> Result<Option<AppliedReceipt>> {
+        self.read_json_optional(&self.applied_dir().join("latest.json"))
+    }
+
+    pub fn save_restore(&self, receipt: &RestoreReceipt) -> Result<PathBuf> {
+        let dir = self.restores_dir();
+        fsutil::secure_dir(&dir)?;
+        let path = dir.join(format!("{}.json", receipt.id));
+        let bytes = serde_json::to_vec_pretty(receipt)
+            .map_err(|error| Error::state(format!("cannot serialize restore receipt: {error}")))?;
+        fsutil::write_private(&path, &bytes)?;
+        Ok(path)
+    }
+
+    pub fn audit(&self, event: &AuditEvent) -> Result<()> {
+        let mut bytes = serde_json::to_vec(event)
+            .map_err(|error| Error::state(format!("cannot serialize audit event: {error}")))?;
+        bytes.push(b'\n');
+        fsutil::append_private(&self.audit_path(), &bytes)
+    }
+
+    fn read_json_optional<T: for<'de> Deserialize<'de>>(&self, path: &Path) -> Result<Option<T>> {
+        match fsutil::read_optional_string(path)? {
+            Some(content) => serde_json::from_str(&content)
+                .map(Some)
+                .map_err(|error| Error::json(path, error)),
+            None => Ok(None),
+        }
+    }
+
+    fn read_json_required<T: for<'de> Deserialize<'de>>(&self, path: &Path) -> Result<T> {
+        let content = fsutil::read_to_string(path)?;
+        serde_json::from_str(&content).map_err(|error| Error::json(path, error))
+    }
+}
+
+impl SnapshotFile {
+    fn prefix_is_sensitive(&self) -> bool {
+        self.existed
+    }
+}
+
+fn safe_component(value: &str) -> bool {
+    !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\', '\0'])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn audit_event(
+    event: impl Into<String>,
+    operation_id: Option<String>,
+    profile: Option<Profile>,
+    snapshot_id: Option<String>,
+    agents: Vec<AgentId>,
+    paths: Vec<PathBuf>,
+    success: bool,
+    message: impl Into<String>,
+) -> AuditEvent {
+    AuditEvent {
+        schema_version: SCHEMA_VERSION,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        event: event.into(),
+        operation_id,
+        profile,
+        snapshot_id,
+        agents,
+        paths,
+        success,
+        message: message.into(),
+    }
+}
