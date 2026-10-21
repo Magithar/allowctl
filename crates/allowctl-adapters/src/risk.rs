@@ -287,9 +287,9 @@ pub fn classify_approval_policy(value: &str) -> RiskAssessment {
             "Codex approval policy 'on-request' allows the model to choose when to ask",
         ),
         "untrusted" => RiskAssessment::new(
-            RiskLevel::Low,
+            RiskLevel::Unknown,
             RiskCategory::TrustBypass,
-            "Codex approval policy 'untrusted' asks before trusted commands",
+            "Codex approval policy 'untrusted' is no longer supported; current Codex refuses to load this configuration",
         ),
         other => RiskAssessment::new(
             RiskLevel::Unknown,

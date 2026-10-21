@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use allowctl_core::discovery::{push_unique_source, DiscoveryContext};
+use allowctl_core::discovery::{git_root, push_unique_source, DiscoveryContext};
 use allowctl_core::fsutil;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
@@ -101,18 +101,15 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         .map(trusted_projects)
         .unwrap_or_default();
 
-    let mut seen = HashSet::new();
-    seen.insert(user_path.clone());
-    for ancestor in ctx.project_ancestors().into_iter().rev() {
-        let project_path = ancestor.join(".codex").join("config.toml");
-        if !project_path.exists() || !seen.insert(project_path.clone()) {
-            continue;
-        }
-        if !project_is_trusted(&ancestor, &trusted) {
-            warnings.push(format!(
-                "{} exists but its project is not trusted; Codex ignores it and allowctl did not load it",
-                project_path.display()
-            ));
+    let layers = project_layers(ctx, &trusted);
+    for path in &layers.ignored {
+        warnings.push(format!(
+            "{} exists but its project is not trusted; Codex ignores it and allowctl did not load it",
+            path.display()
+        ));
+    }
+    for project_path in layers.loaded {
+        if project_path == user_path {
             continue;
         }
         let mut source = ctx.source(
@@ -165,6 +162,8 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
     let mut effective_approval: Option<(String, u16, PathBuf)> = None;
     let mut effective_sandbox: Option<(String, u16, PathBuf)> = None;
     let mut effective_network: Option<(bool, u16, PathBuf)> = None;
+    let mut effective_permissions: Option<(String, u16, PathBuf)> = None;
+    let mut rule_dirs = vec![ctx.codex_home.join("rules")];
 
     for (source, root) in &parsed {
         let Some(table) = root.as_table() else {
@@ -205,6 +204,30 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                 .is_none_or(|(_, precedence, _)| source.precedence >= *precedence)
             {
                 effective_sandbox = Some((raw.to_string(), source.precedence, source.path.clone()));
+            }
+        }
+
+        // `default_permissions` selects a permissions profile that replaces
+        // `sandbox_mode` and `[sandbox_workspace_write]` when both are present.
+        if let Some(raw) = table.get("default_permissions").and_then(Value::as_str) {
+            permissions.push(codex_rule(
+                source,
+                "default_permissions",
+                "default_permissions",
+                raw,
+                classify_sandbox_mode(&permissions_profile_sandbox(raw)),
+            ));
+            if effective_permissions
+                .as_ref()
+                .is_none_or(|(_, precedence, _)| source.precedence >= *precedence)
+            {
+                effective_permissions =
+                    Some((raw.to_string(), source.precedence, source.path.clone()));
+            }
+        }
+        if source.scope == Scope::Project {
+            if let Some(dir) = source.path.parent() {
+                rule_dirs.push(dir.join("rules"));
             }
         }
 
@@ -461,6 +484,50 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         ));
     }
 
+    if let Some((raw, precedence, path)) = &effective_permissions {
+        warnings.push(format!(
+            "default_permissions = {raw:?} in {} overrides sandbox_mode; allowctl does not edit permission profiles",
+            path.display()
+        ));
+        effective_sandbox = Some((permissions_profile_sandbox(raw), *precedence, path.clone()));
+        settings.insert("default_permissions".to_string(), raw.clone());
+    }
+
+    for dir in &rule_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("rules"))
+            .collect();
+        files.sort();
+        for file in files {
+            let raw = file
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut rule = PermissionRule::new(
+                AgentId::Codex,
+                Effect::Allow,
+                "exec_policy_rules",
+                "exec_policy_rules",
+                Some(file.display().to_string()),
+                raw,
+                file.clone(),
+                Scope::User,
+                false,
+                RiskAssessment::new(
+                    RiskLevel::High,
+                    RiskCategory::ShellExecution,
+                    "Codex execution-policy rules can pre-approve commands; allowctl does not parse or edit them",
+                ),
+            );
+            rule.effective = true;
+            permissions.push(rule);
+        }
+    }
+
     let mut setting_sources = BTreeMap::new();
     match &effective_approval {
         Some((value, _, path)) => {
@@ -534,12 +601,15 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         ));
     }
     if hook_count > 0 {
-        unknown_access.push(UnknownAccess::new(
-            format!("{hook_count} configured Codex hook command(s)"),
-            None,
-            "hooks can execute arbitrary commands and are not modified by allowctl",
-            RiskLevel::High,
-        ));
+        unknown_access.push(
+            UnknownAccess::new(
+                format!("{hook_count} configured Codex hook command(s)"),
+                None,
+                "hooks can execute arbitrary commands and are not modified by allowctl",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
     }
     if has_notify {
         unknown_access.push(UnknownAccess::new(
@@ -550,12 +620,15 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         ));
     }
     if has_permissions_profiles {
-        unknown_access.push(UnknownAccess::new(
-            "Codex beta permission profiles",
-            Some(user_path.clone()),
-            "permissions tables are not modeled by allowctl and were not changed",
-            RiskLevel::High,
-        ));
+        unknown_access.push(
+            UnknownAccess::new(
+                "Codex beta permission profiles",
+                Some(user_path.clone()),
+                "permissions tables are not modeled by allowctl and were not changed",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
     }
     if has_profile {
         unknown_access.push(UnknownAccess::new(
@@ -607,8 +680,53 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
     })
 }
 
+/// Sandbox mode implied by a `default_permissions` profile name. Only the
+/// built-in read-only profile is treated as read-only.
+fn permissions_profile_sandbox(name: &str) -> String {
+    match name {
+        ":read-only" => "read-only".to_string(),
+        ":workspace" => "workspace-write".to_string(),
+        ":danger-full-access" => "danger-full-access".to_string(),
+        other => format!("permissions profile {other}"),
+    }
+}
+
 fn parse_toml(path: &PathBuf, content: &str) -> Result<Value> {
     toml::from_str(content).map_err(|error| Error::toml(path, error))
+}
+
+struct ProjectLayers {
+    /// Trusted `.codex/config.toml` layers, from the project root down to the
+    /// working directory; later entries take precedence.
+    loaded: Vec<PathBuf>,
+    /// Layers that exist but are skipped because the project is not trusted.
+    ignored: Vec<PathBuf>,
+}
+
+/// Codex resolves the project root (the git checkout root, else the working
+/// directory), checks trust for that root only, and then loads every
+/// `.codex/config.toml` between the root and the working directory.
+fn project_layers(ctx: &DiscoveryContext, trusted: &BTreeMap<String, String>) -> ProjectLayers {
+    let root = git_root(&ctx.cwd).unwrap_or_else(|| ctx.cwd.clone());
+    let mut paths: Vec<PathBuf> = ctx
+        .cwd
+        .ancestors()
+        .take_while(|dir| dir.starts_with(&root))
+        .map(|dir| dir.join(".codex").join("config.toml"))
+        .filter(|path| path.exists())
+        .collect();
+    paths.reverse();
+    if project_is_trusted(&root, trusted) {
+        ProjectLayers {
+            loaded: paths,
+            ignored: Vec::new(),
+        }
+    } else {
+        ProjectLayers {
+            loaded: Vec::new(),
+            ignored: paths,
+        }
+    }
 }
 
 fn trusted_projects(root: &Value) -> BTreeMap<String, String> {
@@ -758,15 +876,9 @@ fn plan_codex(
 
     let mut specs: Vec<(PathBuf, Scope)> = Vec::new();
     specs.push((user_path.clone(), Scope::User));
-    let mut seen = HashSet::new();
-    seen.insert(user_path.clone());
-    for ancestor in ctx.project_ancestors() {
-        let project_path = ancestor.join(".codex").join("config.toml");
-        if project_path.exists()
-            && seen.insert(project_path.clone())
-            && project_is_trusted(&ancestor, &trusted)
-        {
-            specs.push((project_path, Scope::Project));
+    for path in project_layers(ctx, &trusted).loaded {
+        if path != user_path {
+            specs.push((path, Scope::Project));
         }
     }
 
@@ -800,6 +912,12 @@ fn plan_codex(
         });
     }
 
+    if let Some(name) = scan.settings.get("default_permissions") {
+        plan.warnings.push(format!(
+            "default_permissions = {name:?} overrides sandbox_mode; the sandbox will not be read-only until it is removed"
+        ));
+    }
+
     if writable.is_empty() {
         plan.already_compliant = false;
         plan.warnings.push(
@@ -822,10 +940,9 @@ fn plan_codex(
         let mut summary = Vec::new();
 
         if matches!(selection, Selection::All) {
-            let approval = match profile {
-                Profile::Off => "untrusted",
-                Profile::ReadOnly => "on-request",
-            };
+            // Current Codex rejects `untrusted` and refuses to load the config, so
+            // both profiles rely on prompts plus the read-only sandbox.
+            let approval = "on-request";
             if set_top_string(&mut item.doc, "approval_policy", approval)? {
                 summary.push(format!("set approval_policy = {approval}"));
             }
@@ -937,13 +1054,13 @@ fn apply_selected(
 ) -> Result<Option<String>> {
     match rule.pool.as_str() {
         "approval_policy" => {
-            set_top_string(&mut item.doc, "approval_policy", "untrusted")?;
+            set_top_string(&mut item.doc, "approval_policy", "on-request")?;
             checks.push(Check::TomlPathEquals {
                 path: item.source.path.clone(),
                 segments: vec!["approval_policy".to_string()],
-                expected: "untrusted".to_string(),
+                expected: "on-request".to_string(),
             });
-            Ok(Some("set approval_policy = untrusted".to_string()))
+            Ok(Some("set approval_policy = on-request".to_string()))
         }
         "sandbox_mode" => {
             set_top_string(&mut item.doc, "sandbox_mode", "read-only")?;

@@ -71,10 +71,6 @@ impl DiscoveryContext {
         self.claude_dir.join("settings.json")
     }
 
-    pub fn claude_user_local_settings(&self) -> PathBuf {
-        self.claude_dir.join("settings.local.json")
-    }
-
     pub fn codex_user_config(&self) -> PathBuf {
         self.codex_home.join("config.toml")
     }
@@ -183,6 +179,18 @@ pub fn push_unique_source(sources: &mut Vec<ConfigSource>, source: ConfigSource)
         return;
     }
     sources.push(source);
+}
+
+/// Nearest ancestor of `start` (inclusive) that is the root of a git checkout:
+/// a `.git` directory containing `HEAD`, or a `.git` file (worktree or submodule).
+pub fn git_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| {
+            let marker = dir.join(".git");
+            marker.is_file() || marker.join("HEAD").is_file()
+        })
+        .map(Path::to_path_buf)
 }
 
 pub fn is_within(path: &Path, parent: &Path) -> bool {

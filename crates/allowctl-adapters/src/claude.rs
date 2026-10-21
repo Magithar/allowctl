@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
-use allowctl_core::discovery::{push_unique_source, DiscoveryContext};
+use allowctl_core::discovery::{git_root, push_unique_source, DiscoveryContext};
 use allowctl_core::fsutil;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
@@ -102,43 +102,28 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
         });
     }
 
-    let user_local = ctx.claude_user_local_settings();
-    if user_local.exists() && seen.insert(user_local.clone()) {
+    // Claude Code reads the shared project file only from the session's working
+    // directory, and the local file from the git root (plus a legacy copy in the
+    // working directory). Parent directories are not settings layers, and
+    // `~/.claude/settings.local.json` is only a project-local file when the
+    // session starts in the home directory.
+    let real_user_settings = ctx.home.join(".claude").join("settings.json");
+    let project = ctx.cwd.join(".claude").join("settings.json");
+    if project.exists()
+        && project != ctx.claude_user_settings()
+        && project != real_user_settings
+        && seen.insert(project.clone())
+    {
         specs.push(SourceSpec {
-            path: user_local,
-            scope: Scope::UserLocal,
+            path: project,
+            scope: Scope::Project,
             mutable: true,
             reason: None,
             kind: SourceKind::Settings,
         });
     }
-
-    let real_user_settings = ctx.home.join(".claude").join("settings.json");
-    let real_user_local = ctx.home.join(".claude").join("settings.local.json");
-
-    for ancestor in ctx.project_ancestors().into_iter().rev() {
-        let project = ancestor.join(".claude").join("settings.json");
-        let project_local = ancestor.join(".claude").join("settings.local.json");
-        if project.exists()
-            && !seen.contains(&project)
-            && project != ctx.claude_user_settings()
-            && project != real_user_settings
-        {
-            seen.insert(project.clone());
-            specs.push(SourceSpec {
-                path: project,
-                scope: Scope::Project,
-                mutable: true,
-                reason: None,
-                kind: SourceKind::Settings,
-            });
-        }
-        if project_local.exists()
-            && !seen.contains(&project_local)
-            && project_local != ctx.claude_user_local_settings()
-            && project_local != real_user_local
-        {
-            seen.insert(project_local.clone());
+    for project_local in project_local_settings(ctx) {
+        if project_local.exists() && seen.insert(project_local.clone()) {
             specs.push(SourceSpec {
                 path: project_local,
                 scope: Scope::ProjectLocal,
@@ -175,6 +160,18 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     }
 
     specs
+}
+
+/// Project-local settings files in increasing precedence: the legacy file in the
+/// working directory, then the file at the git root, whose keys win.
+fn project_local_settings(ctx: &DiscoveryContext) -> Vec<PathBuf> {
+    let mut paths = vec![ctx.cwd.join(".claude").join("settings.local.json")];
+    if let Some(root) = git_root(&ctx.cwd) {
+        if root != ctx.cwd && root != ctx.home {
+            paths.push(root.join(".claude").join("settings.local.json"));
+        }
+    }
+    paths
 }
 
 fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
@@ -347,21 +344,27 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
         ));
     }
     if hook_count > 0 {
-        unknown_access.push(UnknownAccess::new(
-            format!("{hook_count} configured hook command(s)"),
-            None,
-            "hooks can execute arbitrary commands and are not modified by allowctl",
-            RiskLevel::High,
-        ));
+        unknown_access.push(
+            UnknownAccess::new(
+                format!("{hook_count} configured hook command(s)"),
+                None,
+                "hooks can execute arbitrary commands and are not modified by allowctl",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
         settings.insert("hooks".to_string(), hook_count.to_string());
     }
     if plugin_count > 0 {
-        unknown_access.push(UnknownAccess::new(
-            format!("{plugin_count} enabled plugin(s)"),
-            None,
-            "plugins can add tools and commands outside the permissions arrays",
-            RiskLevel::Medium,
-        ));
+        unknown_access.push(
+            UnknownAccess::new(
+                format!("{plugin_count} enabled plugin(s)"),
+                None,
+                "plugins can add tools, hooks, and commands outside the permissions arrays",
+                RiskLevel::Medium,
+            )
+            .bypassing_policy(),
+        );
         settings.insert("plugins".to_string(), plugin_count.to_string());
     }
     if uncontrolled_state_grants {
@@ -838,8 +841,13 @@ fn specifier_covers(deny: Option<&str>, allow: Option<&str>) -> bool {
 
 struct WritableSource {
     source: ConfigSource,
-    original: String,
+    original: Option<String>,
     value: Value,
+}
+
+/// Permission modes that keep prompting (or deny) rather than auto-approving.
+fn is_restrictive_mode(mode: &str) -> bool {
+    matches!(mode, "default" | "plan" | "dontAsk")
 }
 
 fn plan_claude(
@@ -849,6 +857,10 @@ fn plan_claude(
     selection: &Selection,
 ) -> Result<EditPlan> {
     let mut plan = EditPlan::new(AgentId::ClaudeCode, profile);
+    // Deny rules merge across every scope and win over allow rules, and the user
+    // file is the only one Claude Code loads in every project. Writing the policy
+    // anywhere else would leave other projects (and user-level bypass modes) open.
+    let policy_path = ctx.claude_user_settings();
     let specs = source_specs(ctx)
         .into_iter()
         .filter(|spec| spec.kind == SourceKind::Settings && spec.mutable)
@@ -856,9 +868,7 @@ fn plan_claude(
 
     let mut writable = Vec::new();
     for spec in specs {
-        if !spec.path.exists() {
-            continue;
-        }
+        let is_policy = spec.path == policy_path;
         if fsutil::is_symlink(&spec.path) {
             plan.warnings.push(format!(
                 "{} is a symbolic link and will not be modified",
@@ -866,9 +876,16 @@ fn plan_claude(
             ));
             continue;
         }
-        let original = fsutil::read_to_string(&spec.path)?;
-        let value: Value =
-            serde_json::from_str(&original).map_err(|error| Error::json(&spec.path, error))?;
+        let (original, value) = if spec.path.exists() {
+            let original = fsutil::read_to_string(&spec.path)?;
+            let value: Value =
+                serde_json::from_str(&original).map_err(|error| Error::json(&spec.path, error))?;
+            (Some(original), value)
+        } else if is_policy && spec.path.parent().is_some_and(|parent| parent.is_dir()) {
+            (None, json!({}))
+        } else {
+            continue;
+        };
         if !value.is_object() {
             return Err(Error::invalid(
                 &spec.path,
@@ -897,13 +914,12 @@ fn plan_claude(
         });
     }
 
-    if writable.is_empty() {
-        plan.already_compliant = false;
-        plan.warnings.push(
-            "no writable Claude Code settings file was found; no restrictions were applied"
-                .to_string(),
-        );
-        return Ok(plan);
+    let policy_writable = writable.iter().any(|item| item.source.path == policy_path);
+    if !policy_writable {
+        plan.warnings.push(format!(
+            "{} is missing or cannot be modified; Claude Code deny rules and the permission mode were not applied",
+            policy_path.display()
+        ));
     }
 
     let selected: Vec<PermissionRule> = scan
@@ -948,19 +964,6 @@ fn plan_claude(
             });
         }
     }
-
-    let policy_index = writable
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.source.exists)
-        .max_by_key(|(index, item)| (item.source.precedence, *index))
-        .map(|(index, _)| index);
-    let Some(policy_index) = policy_index else {
-        plan.already_compliant = false;
-        plan.warnings
-            .push("no usable Claude Code policy file was found".to_string());
-        return Ok(plan);
-    };
 
     let mut deny_rules: BTreeSet<String> = BTreeSet::new();
     let mut set_default_mode = false;
@@ -1027,7 +1030,6 @@ fn plan_claude(
         }
     }
 
-    let policy_path = writable[policy_index].source.path.clone();
     if let Some((policy_value, summary)) = changes.get_mut(&policy_path) {
         for deny in &deny_rules {
             if ensure_array_contains(policy_value, "/permissions/deny", deny)? {
@@ -1050,19 +1052,42 @@ fn plan_claude(
         }
     }
 
+    // A project file that sets an auto-approving mode overrides the user file in
+    // that project, so it is reset as well.
+    let mut mode_paths = Vec::new();
+    if set_default_mode {
+        mode_paths.push(policy_path.clone());
+        for (path, (value, summary)) in changes.iter_mut() {
+            if path == &policy_path {
+                continue;
+            }
+            let permissive = value
+                .pointer("/permissions/defaultMode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| !is_restrictive_mode(mode));
+            if permissive && set_object_string(value, "/permissions/defaultMode", "default")? {
+                summary.push("set permissions.defaultMode to default".to_string());
+                mode_paths.push(path.clone());
+            }
+        }
+    }
+
     for item in &writable {
         let Some((after_value, summary)) = changes.get(&item.source.path) else {
             continue;
         };
         let after = format_json(after_value)?;
-        if after != item.original {
+        if item.original.as_deref() != Some(after.as_str()) && !summary.is_empty() {
             plan.actions.push(FileAction {
                 path: item.source.path.clone(),
                 scope: item.source.scope,
                 format: SourceFormat::Json,
-                before: Some(item.original.clone()),
+                before: item.original.clone(),
                 after: after.clone(),
-                expected_hash: Some(fsutil::sha256_hex(item.original.as_bytes())),
+                expected_hash: item
+                    .original
+                    .as_ref()
+                    .map(|original| fsutil::sha256_hex(original.as_bytes())),
                 summary: summary.clone(),
             });
         }
@@ -1085,6 +1110,8 @@ fn plan_claude(
         });
     }
 
+    // Checks always target the user file, so an unwritable policy file fails
+    // verification instead of passing on the absence of edits.
     for deny in &deny_rules {
         plan.checks.push(Check::JsonArrayContains {
             path: policy_path.clone(),
@@ -1092,9 +1119,9 @@ fn plan_claude(
             needle: deny.clone(),
         });
     }
-    if set_default_mode {
+    for path in &mode_paths {
         plan.checks.push(Check::JsonValueEquals {
-            path: policy_path.clone(),
+            path: path.clone(),
             pointer: "/permissions/defaultMode".to_string(),
             expected: json!("default"),
         });
@@ -1107,7 +1134,7 @@ fn plan_claude(
         });
     }
 
-    plan.already_compliant = plan.actions.is_empty();
+    plan.already_compliant = plan.actions.is_empty() && policy_writable;
     Ok(plan)
 }
 

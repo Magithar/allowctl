@@ -411,6 +411,10 @@ pub struct UnknownAccess {
     pub source: Option<PathBuf>,
     pub reason: String,
     pub severity: RiskLevel,
+    /// The surface can act outside the restrictions allowctl writes (hooks, plugins,
+    /// unmodeled permission profiles), so verification reports it as residual access.
+    #[serde(default)]
+    pub bypasses_policy: bool,
 }
 
 impl UnknownAccess {
@@ -425,7 +429,13 @@ impl UnknownAccess {
             source,
             reason: reason.into(),
             severity,
+            bypasses_policy: false,
         }
+    }
+
+    pub fn bypassing_policy(mut self) -> Self {
+        self.bypasses_policy = true;
+        self
     }
 }
 

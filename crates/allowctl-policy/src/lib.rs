@@ -481,6 +481,17 @@ pub fn restore(
         ));
     }
 
+    // Integrity-check every stored file before writing any of them, so a damaged
+    // snapshot cannot leave configuration half restored.
+    let mut contents = Vec::new();
+    for file in &snapshot.files {
+        contents.push(if file.existed {
+            Some(store.snapshot_file_bytes(&snapshot, file)?)
+        } else {
+            None
+        });
+    }
+
     let mut pre_restore = Vec::new();
     for file in &snapshot.files {
         let current = fsutil::read_optional_string(&file.path)?;
@@ -488,19 +499,25 @@ pub fn restore(
     }
 
     let mut attempted = Vec::new();
-    for file in &snapshot.files {
+    for (file, bytes) in snapshot.files.iter().zip(&contents) {
         if fsutil::is_symlink(&file.path) {
+            let rollback = rollback_restore(&pre_restore, &attempted);
             return Err(Error::unsafe_path(
                 &file.path,
-                "refusing to restore through a symbolic link",
+                format!(
+                    "refusing to restore through a symbolic link; rollback {}",
+                    if rollback.is_ok() {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    }
+                ),
             ));
         }
         attempted.push(file.path.clone());
-        let result = if file.existed {
-            let bytes = store.snapshot_file_bytes(&snapshot, file)?;
-            fsutil::atomic_write(&file.path, &bytes, file.mode)
-        } else {
-            fsutil::remove_regular_file(&file.path)
+        let result = match bytes {
+            Some(bytes) => fsutil::atomic_write(&file.path, bytes, file.mode),
+            None => fsutil::remove_regular_file(&file.path),
         };
         if let Err(error) = result {
             let rollback = rollback_restore(&pre_restore, &attempted);
@@ -720,6 +737,24 @@ pub fn policy_violations(report: &ScanReport, profile: Profile) -> Vec<PolicyVio
             AgentId::Codex => codex_violations(scan, profile, &mut violations),
             AgentId::GeminiCli => {}
         }
+        // Hooks, plugins, and unmodeled permission profiles act outside the files
+        // allowctl edits, so a profile cannot be reported as fully in effect.
+        for unknown in scan
+            .coverage
+            .unknown_access
+            .iter()
+            .filter(|unknown| unknown.bypasses_policy)
+        {
+            violations.push(
+                PolicyViolation::new(
+                    scan.agent,
+                    unknown.severity,
+                    format!("{} can act outside the applied policy", unknown.description),
+                    unknown.source.clone(),
+                )
+                .controllable(false),
+            );
+        }
     }
     violations.sort_by(|a, b| {
         b.severity
@@ -816,13 +851,13 @@ fn setting_is_controllable(scan: &AgentScan, key: &str) -> bool {
 
 fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<PolicyViolation>) {
     let approval = scan.settings.get("approval_policy").map(String::as_str);
-    if profile == Profile::Off && approval != Some("untrusted") {
+    if approval != Some("on-request") {
         violations.push(
             PolicyViolation::new(
                 AgentId::Codex,
                 RiskLevel::High,
                 format!(
-                    "approval_policy is {} instead of untrusted",
+                    "approval_policy is {} instead of on-request",
                     approval.unwrap_or("unset")
                 ),
                 scan.setting_sources.get("approval_policy").cloned(),
@@ -836,10 +871,16 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
             PolicyViolation::new(
                 AgentId::Codex,
                 RiskLevel::High,
-                format!(
-                    "sandbox_mode is {} instead of read-only",
-                    sandbox.unwrap_or("unset")
-                ),
+                match scan.settings.get("default_permissions") {
+                    Some(name) => format!(
+                        "default_permissions = {name} overrides sandbox_mode; effective sandbox is {} instead of read-only",
+                        sandbox.unwrap_or("unset")
+                    ),
+                    None => format!(
+                        "sandbox_mode is {} instead of read-only",
+                        sandbox.unwrap_or("unset")
+                    ),
+                },
                 scan.setting_sources.get("sandbox_mode").cloned(),
             )
             .controllable(setting_is_controllable(scan, "sandbox_mode")),
@@ -865,12 +906,13 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
         if !rule.effective || !rule.is_grant() {
             continue;
         }
-        let dangerous = match rule.pool.as_str() {
-            "mcp_server" => true,
-            "writable_root" => true,
-            "trust_level" => profile == Profile::Off,
-            "plugin" => false,
-            _ => false,
+        let (dangerous, controllable) = match rule.pool.as_str() {
+            "mcp_server" | "writable_root" => (true, rule.controllable),
+            "trust_level" => (profile == Profile::Off, rule.controllable),
+            // Profiles do not manage plugins or execution-policy rules, but both
+            // can add tools or pre-approve commands, so they remain residual.
+            "plugin" | "exec_policy_rules" => (true, false),
+            _ => (false, false),
         };
         if dangerous {
             violations.push(
@@ -880,7 +922,7 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
                     format!("{} remains enabled: {}", rule.tool, rule.raw),
                     Some(rule.source_path.clone()),
                 )
-                .controllable(rule.controllable),
+                .controllable(controllable),
             );
         }
     }
