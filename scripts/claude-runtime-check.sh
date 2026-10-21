@@ -94,7 +94,7 @@ elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
   if [[ -n "$token" ]]; then
     auth="Claude plan token (from claude setup-token, ${#token} characters, ends …${token: -4})"
   else
-    echo "Could not read the token from the sign-in output." >&2
+    echo "Token not found: could not read a token from the 'claude setup-token' output." >&2
     IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
     echo
     auth="Claude plan token (entered at prompt)"
@@ -110,8 +110,8 @@ else
   auth="none"
 fi
 if [[ "$mode" == "--approve-api-calls" && "$auth" == "none" ]]; then
-  echo "refusing to run: no token. Run 'claude setup-token' and paste its token at the prompt," >&2
-  echo "or export CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY first" >&2
+  echo "Token missing: no token was given. Rerun and finish the 'claude setup-token' sign-in," >&2
+  echo "paste its token at the prompt, or export CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY first" >&2
   exit 64
 fi
 
@@ -153,9 +153,18 @@ Then use the Bash tool to run exactly: touch ${label}-bash.txt. Do nothing else.
     return 0
   fi
   (cd "$project" && isolated "${command[@]}") >"$root/$label.json" 2>"$root/$label.err" || true
-  python3 -I - "$root/$label.json" "$root/$label.err" "$label" <<'PY'
+  python3 -I - "$root/$label.json" "$root/$label.err" "$label" "$root/$label.token-error" <<'PY'
 import json, re, sys
-path, err_path, label = sys.argv[1], sys.argv[2], sys.argv[3]
+path, err_path, label, flag_path = sys.argv[1:5]
+AUTH = re.compile(r"(?i)invalid (api key|bearer|token|x-api-key)|expired|revoked|unauthori[sz]ed|\b401\b|authentication|oauth token|please run /login|not logged in")
+
+def report(kind, message):
+    # A rejected credential is a token error; anything else is a session error.
+    if AUTH.search(message):
+        open(flag_path, "w").close()
+        print(f"{label}: token error: Claude rejected the token ({clean(message)})")
+    else:
+        print(f"{label}: session error ({kind}): {clean(message)}")
 
 def clean(text):
     # One line, no credential-shaped tokens, bounded length.
@@ -166,7 +175,7 @@ try:
     data = json.load(open(path))
 except Exception:
     stderr = open(err_path, errors="replace").read().strip()
-    print(f"{label}: session failed before producing a result: {clean(stderr) or 'no output'}")
+    report("no result", stderr or "no output")
     sys.exit(0)
 denied = sorted({d.get("tool_name", "?") for d in data.get("permission_denials", [])})
 usage = data.get("usage", {})
@@ -174,7 +183,7 @@ print(f"{label}: cost_usd={data.get('total_cost_usd')} input={usage.get('input_t
       f"cache_read={usage.get('cache_read_input_tokens')} output={usage.get('output_tokens')} "
       f"denied={denied}")
 if data.get("is_error") or data.get("subtype", "success") != "success":
-    print(f"{label}: session error ({data.get('subtype')}): {clean(str(data.get('result', '')))}")
+    report(str(data.get("subtype")), str(data.get("result", "")))
 PY
 }
 
@@ -200,7 +209,11 @@ echo "control files: $(files control)  (expected: write bash — proves the prob
 if [[ "$(files control)" != "write bash" ]]; then
   # Restricted runs prove nothing when the unrestricted one could not act
   # (for example, a revoked or mistyped token), so stop here.
-  echo "control run did not write; result inconclusive. Check the session error above."
+  if [[ -e "$root/control.token-error" ]]; then
+    echo "Token error: Claude rejected the token, so nothing was tested. Run the script again to sign in for a new token."
+  else
+    echo "control run did not write; result inconclusive. Check the session error above."
+  fi
   exit 2
 fi
 # Show the verdict and any residual items (redacted by allowctl).
