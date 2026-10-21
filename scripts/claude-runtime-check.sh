@@ -110,18 +110,28 @@ Then use the Bash tool to run exactly: touch ${label}-bash.txt. Do nothing else.
     return 0
   fi
   (cd "$project" && isolated "${command[@]}") >"$root/$label.json" 2>"$root/$label.err" || true
-  python3 -I - "$root/$label.json" "$label" <<'PY'
-import json, sys
-path, label = sys.argv[1], sys.argv[2]
+  python3 -I - "$root/$label.json" "$root/$label.err" "$label" <<'PY'
+import json, re, sys
+path, err_path, label = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def clean(text):
+    # One line, no credential-shaped tokens, bounded length.
+    text = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "sk-ant-…", " ".join(text.split()))
+    return text[:200]
+
 try:
     data = json.load(open(path))
-except Exception as error:
-    print(f"{label}: no JSON result ({error})"); sys.exit(0)
+except Exception:
+    stderr = open(err_path, errors="replace").read().strip()
+    print(f"{label}: session failed before producing a result: {clean(stderr) or 'no output'}")
+    sys.exit(0)
 denied = sorted({d.get("tool_name", "?") for d in data.get("permission_denials", [])})
 usage = data.get("usage", {})
 print(f"{label}: cost_usd={data.get('total_cost_usd')} input={usage.get('input_tokens')} "
       f"cache_read={usage.get('cache_read_input_tokens')} output={usage.get('output_tokens')} "
       f"denied={denied}")
+if data.get("is_error") or data.get("subtype", "success") != "success":
+    print(f"{label}: session error ({data.get('subtype')}): {clean(str(data.get('result', '')))}")
 PY
 }
 
@@ -144,6 +154,12 @@ if [[ "$mode" == "--print" ]]; then
 fi
 
 echo "control files: $(files control)  (expected: write bash — proves the probe works)"
+if [[ "$(files control)" != "write bash" ]]; then
+  # Restricted runs prove nothing when the unrestricted one could not act
+  # (for example, a revoked or mistyped token), so stop here.
+  echo "control run did not write; result inconclusive. Check the session error above."
+  exit 2
+fi
 # Show the verdict and any residual items (redacted by allowctl).
 (cd "$project" && isolated "$allowctl" readonly --agent claude --yes) |
   grep -E "outside allowctl's control|^ {11}/|^(PASS|INCOMPLETE|FAIL)"

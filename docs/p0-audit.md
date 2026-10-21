@@ -327,6 +327,14 @@ The residual item therefore comes from state Claude Code fetches only after sign
 
 The runtime script now prints the residual item, the test home's `.claude` entry names, and the enabled-plugin count, so a single rerun identifies which one it is.
 
+**Diagnostic rerun (2026-10-21): inconclusive.**
+
+- **What happened.** Every session reported $0 cost and 0 tokens, and the control run did not write its files. No model turn ran; the session was most likely not signed in, because the token had been revoked or was mistyped.
+- **Script behavior.** The script correctly reported "inconclusive" rather than a pass. The test home matched the offline result: it contained `.claude.json backups projects sessions settings.json` and no plugins, and allowctl printed PASS.
+- **Cause still open.** The original INCOMPLETE cause is not established.
+- **Script fixes.** The script did not show Claude's error message, so it now prints any session error (with credential-shaped text masked) and stops after a failed control run instead of running the restricted sessions.
+- **Fix verification.** Stand-ins for a JSON error result, a stderr-only failure, and a healthy session all produce the expected output.
+
 ## Known limits (documented, not P0)
 
 - Server-managed policy without a local cache cannot be detected. It applies only to Team and Enterprise logins, and a fetched policy is cached and then detected. Windows registry policy (HKLM/HKCU) is not read; it is not applicable on this platform and is not yet reported on Windows.
