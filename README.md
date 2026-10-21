@@ -1,0 +1,139 @@
+# allowctl
+
+`allowctl` discovers the persistent permissions granted to local AI coding agents, reports their risk, and safely restricts them. It is built for the common case where a developer has accumulated broad "always allow" rules for Claude Code or OpenAI Codex and cannot easily see or revoke them.
+
+The first release supports **Claude Code** and **OpenAI Codex**. Gemini CLI is an explicit, non-mutating stub.
+
+## What it does
+
+- Scans user, project, and project-local configuration without changing it.
+- Classifies shell execution, file writes, network egress, credential reads, MCP servers, trust bypasses, and related grants.
+- Labels access it cannot control: OAuth credentials, live sessions, hooks, plugins, runtime flags, and the dynamic tool surface of MCP servers.
+- Produces a dry-run plan before any edit.
+- Takes an owner-only snapshot, applies only the files it owns, verifies the result, and writes an audit trail.
+- Restores the snapshot, with conflict detection and an explicit `--force` override.
+
+## What it does not do
+
+`allowctl` does **not** revoke OAuth tokens, close running sessions, inspect live process state, enforce managed enterprise policy, or claim that an agent is unable to reach something outside its configuration. It edits configuration; it is not a sandbox.
+
+## Build
+
+```sh
+cargo build --release
+# binary: target/release/allowctl
+```
+
+Run the test suite:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```
+
+## Quick start
+
+```sh
+allowctl scan --all               # inspect every installed supported agent
+allowctl status                   # compact risk table
+allowctl off --all --dry-run      # show every proposed edit, write nothing
+allowctl off --all                # interactive confirmation, then apply
+allowctl verify                   # check the applied policy
+allowctl restore --snapshot <id>  # return to the pre-apply snapshot
+```
+
+Non-interactive use requires `--yes`:
+
+```sh
+allowctl off --all --yes
+```
+
+### Commands
+
+| Command | Purpose |
+| --- | --- |
+| `scan [--all] [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
+| `status [--json]` | Summarized table and highest-risk grants. |
+| `off` | Deny shell, writes, delegation, MCP, network, and trusted-project access. |
+| `readonly` | Preserve reads and network, deny shell, writes, delegation, MCP, and sandbox escalation. |
+| `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
+| `verify [--json]` | Re-evaluate saved checks and rescan for remaining modeled access. |
+| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. |
+| `diff [--json]` | Compare the two most recent scans. |
+
+`--json` is a global flag and may appear before or after the subcommand.
+
+### Targeting
+
+- `--all` applies the profile to every installed supported agent.
+- `--agent claude|codex` applies it to one agent.
+- `--grant <id>` (repeatable) revokes only those grant IDs and does not enforce a profile.
+
+When a grant target is used, `verify` checks only the selected grants and does not report unrelated permissions as violations.
+
+## Profiles
+
+| | `off` | `readonly` |
+| --- | --- | --- |
+| Shell execution | denied | denied |
+| File writes / edits | denied | denied |
+| Agent delegation | denied | denied |
+| MCP servers | disabled | disabled |
+| Network tools | denied | preserved |
+| Additional read roots | removed | preserved |
+| Codex approval policy | `untrusted` | `on-request` |
+| Codex sandbox | `read-only` | `read-only` |
+| Codex writable roots | removed | removed |
+| Codex project trust | revoked | preserved |
+
+Claude Code restrictions are written to the highest-precedence writable settings file. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but not rewritten in this release.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. `off`/`readonly` can be `0` while reporting `INCOMPLETE` residual access. |
+| `1` | Operational error: I/O, parse failure, conflict, unsafe path, missing state. |
+| `2` | Verification failure, or refused non-interactive mutation without `--yes`. |
+
+`verify` exits `2` for failed checks **and** for residual access outside allowctl's control. `off` and `readonly` exit `0` when all controllable checks pass, even if residual access is reported; the output says `INCOMPLETE` in that case.
+
+## State and safety
+
+- State lives in `${ALLOWCTL_HOME:-~/.allowctl}` with `0700` directories and `0600` files.
+- Snapshots contain the exact prior bytes of edited files. They may contain credentials, so they are owner-only.
+- Edits use a temp file, `fsync`, and atomic rename.
+- Before writing, allowctl re-hashes each target and aborts on a conflict.
+- If a write or receipt fails, already-written files are rolled back.
+- Snapshot IDs and stored filenames are validated; symlinked configuration is never modified.
+- MCP environment values are never printed; output redacts control characters.
+
+## Configuration discovery
+
+Claude Code:
+
+- `$CLAUDE_CONFIG_DIR` or `~/.claude/settings.json`
+- `~/.claude/settings.local.json`
+- project and ancestor `.claude/settings.json` and `.claude/settings.local.json`
+- managed settings (read-only)
+- `~/.claude.json` project `allowedTools`/`mcpServers` (read-only)
+- project `.mcp.json`
+
+Codex:
+
+- `$CODEX_HOME` or `~/.codex/config.toml`
+- project `.codex/config.toml`, but only when the project is trusted in the user config
+
+See [docs/architecture.md](docs/architecture.md) and [docs/threat-model.md](docs/threat-model.md).
+
+## Limitations
+
+- Only existing configuration files are edited. If an installed agent has no usable config file, the policy cannot be enforced and verification fails rather than claiming success.
+- Enterprise managed policy may override local changes; it is reported as residual, not silently overwritten.
+- Hooks, plugins, OAuth credentials, sessions, and launch flags remain outside allowctl's control.
+- The Codex adapter models the stable approval/sandbox/MCP/trust settings. Beta permission profiles and per-profile config files are reported as unknown.
+- The Gemini CLI adapter is not implemented.
+
+## License
+
+Apache-2.0.

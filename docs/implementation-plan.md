@@ -1,0 +1,81 @@
+# Implementation plan and status
+
+Status reflects the current vertical slice. Tasks are ordered by dependency.
+
+## Foundation
+
+- [x] **001 — Workspace scaffold.** Rust workspace with core, adapters, policy, and CLI crates.
+- [x] **002 — Shared model.** Agents, scopes, rules, risk, findings, coverage, plans, checks, reports.
+- [x] **003 — Discovery context.** `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ALLOWCTL_HOME`, project ancestors, managed Claude path.
+- [x] **004 — Safe filesystem.** Hash, atomic write, private dirs/files, symlink checks, audit append.
+- [x] **005 — State store.** Scans, snapshots, apply receipts, restore receipts, audit log, scan diff.
+
+## Discovery and risk
+
+- [x] **006 — Claude discovery.** User/local/project/managed settings, `~/.claude.json`, `.mcp.json`, MCP redaction, hooks/plugins as unknown.
+- [x] **007 — Claude risk and precedence.** Rule parsing, sensitive paths, deny shadowing, effective mode, findings.
+- [x] **008 — Codex discovery.** User config, trusted project configs, approval/sandbox/network/writable roots/MCP/trust/plugins.
+- [x] **009 — Codex risk.** Critical sandbox/trust bypasses, shell/write/network/read grants, unknown beta profiles.
+- [x] **010 — Gemini stub.** Reports unimplemented coverage; never mutates.
+- [x] **011 — Scan CLI and output.** Human table, JSON, persisted scans, diff.
+
+## Mutation and verification
+
+- [x] **012 — Claude planning.** Remove profile-relevant grants, add exact and base denials, reset mode, checks, idempotence.
+- [x] **013 — Codex planning.** `toml_edit` mutations, MCP disable, trust revocation, checks, idempotence.
+- [x] **014 — Profile semantics.** Distinct `off` and `readonly` behavior.
+- [x] **015 — Grant selection.** `revoke --grant` only affects selected grants and verifies only those.
+- [x] **016 — Policy apply.** Merge, conflict detection, snapshot, hash gate, atomic writes, rollback, receipt, audit.
+- [x] **017 — Verification.** Saved checks + rescan, controllable vs residual access, exit codes.
+- [x] **018 — Restore.** Snapshot integrity, conflict detection, `--force`, rollback.
+- [x] **019 — CLI safety.** TTY confirmation, `--yes`, dry-run, global JSON, error exit codes.
+- [x] **020 — Snapshot hardening.** Path-component validation, manifest id match, hash verification before restore.
+
+## Quality gates
+
+- [x] **021 — Adapter unit tests.** Rule parsing, risk, deny shadowing, Codex idempotence, MCP disable.
+- [x] **022 — CLI integration tests.** Scan immutability, dry-run, apply/verify/restore, conflict, grant revoke, readonly, untrusted project, JSON redaction, invalid config, traversal, symlink, idempotence, no installed agent, and nested-project precedence.
+- [x] **023 — Lint and format.** `cargo fmt`, `cargo clippy --workspace --all-targets`.
+- [x] **024 — Documentation.** README, architecture, threat model, this plan.
+
+## P1 backlog
+
+- [ ] Gemini CLI adapter with real discovery and policy mapping.
+- [ ] Claude `~/.claude.json` mutation behind explicit opt-in.
+- [ ] First-class `.mcp.json` management.
+- [ ] Managed-policy conflict analysis and override reporting.
+- [ ] Additional profile: preserve network, deny credential reads.
+- [ ] Interactive grant picker.
+- [ ] Signed state manifests or optional secret encryption.
+- [ ] Shell completions and packaged binaries.
+- [ ] npm wrapper and agent skill integration.
+
+## Acceptance gates
+
+### Gate A — safe dry run
+
+- Scan leaves configs byte-identical.
+- Dry run prints every proposed file and change.
+- Dry run creates no snapshot and writes no config.
+
+### Gate B — safe apply
+
+- Non-TTY mutation without `--yes` is refused.
+- Snapshot exists before writes and is `0600`.
+- Unrelated config keys and comments survive.
+- A concurrent edit aborts before any write.
+- A write failure rolls back.
+
+### Gate C — honest verification
+
+- Checks are evaluated from files, not from the plan.
+- A rescan catches re-added or out-of-scope grants.
+- Residual access is labeled and `verify` exits `2`.
+- `off`/`readonly` report `INCOMPLETE` instead of `PASS` when residual access exists.
+
+### Gate D — exact restore
+
+- Restore returns exact bytes and modes.
+- Conflicting edits block restore.
+- `--force` overwrites deliberately.
+- Restored state fails verification against the last applied policy.

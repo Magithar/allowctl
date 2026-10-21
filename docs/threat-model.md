@@ -1,0 +1,64 @@
+# Threat model
+
+## Scope and trust boundary
+
+`allowctl` runs as the local user and edits files that the same user owns. It does not defend against a malicious process already running as that user, nor does it elevate or reduce OS privileges. Its security value is preventing accidental over-permissioning and making intentional restriction reversible and auditable.
+
+### Assets
+
+- Agent configuration files: Claude `settings*.json`, `~/.claude.json`, project `.mcp.json`; Codex `config.toml`.
+- Credentials and session material referenced by those files, including MCP environment variables.
+- Snapshot contents, which may contain secrets copied from configuration.
+- The audit trail.
+- The user's ability to recover the exact prior configuration.
+
+### Non-goals
+
+- Revoking OAuth tokens or invalidating sessions.
+- Sandboxing a running agent process.
+- Reading process memory, launch flags, or one-off approvals.
+- Enforcing enterprise managed policy.
+- Proving that an MCP server exposes no dangerous tools.
+
+## Threats and mitigations
+
+| Threat | Mitigation |
+| --- | --- |
+| Scanning mutates configuration | Adapters are read-only; only the policy layer writes, after snapshot and confirmation. |
+| Concurrent edit overwritten during apply | Every target is re-hashed against the plan immediately before writing; mismatch aborts before any write. |
+| Partial write leaves broken config | Temp file + `fsync` + atomic rename; rollback of all attempted files on failure. |
+| Crash after some writes | Snapshot and receipt are written before/after; restore can recover exact bytes. |
+| Restore clobbers unrelated edits | Current hash must equal the snapshot hash or the receipt's after-hash; otherwise conflict unless `--force`. |
+| Path traversal via `--snapshot` | Snapshot ids and stored filenames must be single components; manifests must match the requested id. |
+| Symlink attack during edit/restore | Symlinked targets are refused; writes replace rather than follow links. |
+| Snapshot tampering | Snapshot file hashes are verified before restore. |
+| Secret leakage in terminal output | MCP env values are never printed; control characters are sanitized; JSON is structured. |
+| Secret leakage in snapshots | Snapshots are stored `0600` in `0700` directories and documented as secret-bearing. |
+| Unbounded terminal output | Human output is capped; full data is available via `--json`. |
+| False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. |
+| Hostile config strings (ANSI escapes) | Human output sanitizes control characters except tab. |
+| Invalid JSON/TOML | Parse failure downgrades coverage or aborts mutation; files are never rewritten from a failed parse. |
+| Two adapters editing one file | Merge rejects duplicate target paths. |
+| Non-interactive accidental apply | Mutation requires a TTY confirmation or explicit `--yes`. |
+| Audit log symlink swap | Append refuses symlinked audit targets. |
+
+## Residual risks
+
+1. **Same-user attacker.** A process with the user's privileges can modify state, configs, or snapshots. Hashes detect accidental and simple tampering but are not a signature.
+2. **TOCTOU.** Path checks and rename are not atomic against an attacker who can write the target directory. Atomic rename limits the impact to replacing a link, not following it.
+3. **Secrets in snapshots.** The exact prior configuration is required for exact restore; it may contain tokens. Protection is filesystem permissions, not encryption.
+4. **Uncontrollable access.** OAuth credentials, live sessions, hooks, plugins, runtime flags, and MCP tool surfaces remain. These are reported, not revoked.
+5. **Managed policy.** Enterprise-managed settings may override local denials. The adapter marks managed sources read-only and verification reports the resulting access as residual.
+6. **Version drift.** Agent configuration schemas can change. Unknown settings are labeled unknown where recognized; otherwise they may be outside the modeled surface. The adapter interface version is recorded in scans.
+7. **Codex trust semantics.** Project config is loaded only when trusted in user config. Changing trust outside allowctl can change the effective configuration between plan and apply; hash checks protect file contents, not semantic reachability.
+8. **No config, no enforcement.** If an installed agent has no writable configuration file, allowctl does not fabricate one. Verification fails rather than claiming success.
+
+## Verification criteria
+
+- A scan leaves every agent configuration byte-identical.
+- Dry run creates no snapshot and changes no agent configuration.
+- Apply fails closed on any pre-write hash mismatch.
+- The snapshot restores exact bytes and modes.
+- `verify` distinguishes controllable failures from residual access and exits non-zero on either.
+- No MCP environment value appears in stdout or stderr.
+- A snapshot id containing path traversal is rejected before any read or write outside the state directory.
