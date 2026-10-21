@@ -1,13 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
-use allowctl_core::discovery::{git_root, push_unique_source, DiscoveryContext};
+use allowctl_core::discovery::{
+    git_root, managed_preference_profiles, push_unique_source, DiscoveryContext,
+};
 use allowctl_core::fsutil;
+use allowctl_core::models::Needle;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
     Finding, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel, Scope, Selection,
     SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
 };
+use allowctl_core::redact;
 use allowctl_core::{Error, Result};
 use serde_json::{json, Map, Value};
 
@@ -78,16 +82,18 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     let mut specs = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(managed) = &ctx.managed_claude_settings {
-        if managed.exists() {
+    // Managed tier: the server-managed cache, then the system file and its
+    // drop-ins. Claude Code applies the first source that carries a policy key,
+    // so reading all of them can only over-report, never miss access.
+    for managed in managed_settings_paths(ctx) {
+        if seen.insert(managed.clone()) {
             specs.push(SourceSpec {
-                path: managed.clone(),
+                path: managed,
                 scope: Scope::Managed,
                 mutable: false,
                 reason: Some("organization-managed policy is read-only"),
                 kind: SourceKind::Settings,
             });
-            seen.insert(managed.clone());
         }
     }
 
@@ -134,9 +140,14 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
         }
     }
 
-    if ctx.claude_json.exists() && seen.insert(ctx.claude_json.clone()) {
+    let mut state_files = vec![ctx.claude_json.clone()];
+    state_files.push(ctx.claude_dir.join(".claude.json"));
+    for state_file in state_files {
+        if !state_file.exists() || !seen.insert(state_file.clone()) {
+            continue;
+        }
         specs.push(SourceSpec {
-            path: ctx.claude_json.clone(),
+            path: state_file,
             scope: Scope::User,
             mutable: false,
             reason: Some(
@@ -144,6 +155,19 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
             ),
             kind: SourceKind::ClaudeJson,
         });
+    }
+
+    if let Some(dir) = &ctx.claude_managed_dir {
+        let managed_mcp = dir.join("managed-mcp.json");
+        if managed_mcp.exists() && seen.insert(managed_mcp.clone()) {
+            specs.push(SourceSpec {
+                path: managed_mcp,
+                scope: Scope::Managed,
+                mutable: false,
+                reason: Some("organization-managed MCP servers are read-only"),
+                kind: SourceKind::McpJson,
+            });
+        }
     }
 
     for ancestor in ctx.project_ancestors().into_iter().rev() {
@@ -160,6 +184,22 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     }
 
     specs
+}
+
+fn managed_settings_paths(ctx: &DiscoveryContext) -> Vec<PathBuf> {
+    let mut paths = vec![ctx.claude_dir.join("remote-settings.json")];
+    if let Some(dir) = &ctx.claude_managed_dir {
+        paths.push(dir.join("managed-settings.json"));
+        if let Ok(entries) = std::fs::read_dir(dir.join("managed-settings.d")) {
+            let mut drop_ins: Vec<PathBuf> = entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+                .collect();
+            drop_ins.sort();
+            paths.extend(drop_ins);
+        }
+    }
+    paths.into_iter().filter(|path| path.exists()).collect()
 }
 
 /// Project-local settings files in increasing precedence: the legacy file in the
@@ -288,7 +328,7 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
             format!(
                 "{} rule {} from {} ({}). {}",
                 rule.effect,
-                rule.raw,
+                rule.display,
                 rule.source_path.display(),
                 rule.scope,
                 rule.risk.reasons.join("; ")
@@ -302,8 +342,8 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
     if let Some((mode, path, mutable)) = &default_mode {
         let severity = match mode.as_str() {
             "bypassPermissions" => Some(RiskLevel::Critical),
-            "acceptEdits" => Some(RiskLevel::High),
-            "default" | "plan" => None,
+            "acceptEdits" | "auto" => Some(RiskLevel::High),
+            "default" | "plan" | "dontAsk" => None,
             _ => Some(RiskLevel::Medium),
         };
         if let Some(severity) = severity {
@@ -323,6 +363,44 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
         }
         settings.insert("defaultMode".to_string(), mode.clone());
         setting_sources.insert("defaultMode".to_string(), path.clone());
+    }
+
+    let server_cache = ctx.claude_dir.join("remote-settings.json");
+    if server_cache.exists() {
+        unknown_access.push(
+            UnknownAccess::new(
+                "Server-managed Claude Code policy",
+                Some(server_cache),
+                "the cached organization policy is refreshed from the server at startup; allowctl reads the cache but cannot establish the policy in force",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
+    }
+    for profile in managed_preference_profiles(ctx, "com.anthropic.claudecode") {
+        unknown_access.push(
+            UnknownAccess::new(
+                "MDM-delivered Claude Code managed policy",
+                Some(profile),
+                "allowctl cannot read configuration profiles, so effective permissions cannot be established",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
+    }
+    if let Some(dir) = &ctx.claude_managed_dir {
+        let drop_ins = dir.join("managed-settings.d");
+        if drop_ins.exists() && std::fs::read_dir(&drop_ins).is_err() {
+            unknown_access.push(
+                UnknownAccess::new(
+                    "Unreadable Claude Code managed-settings.d directory",
+                    Some(drop_ins),
+                    "managed drop-in policy exists but cannot be read",
+                    RiskLevel::High,
+                )
+                .bypassing_policy(),
+            );
+        }
     }
 
     let installed = ctx.claude_dir.exists()
@@ -391,6 +469,11 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
         CoverageState::Partial
     };
 
+    // Setting values come straight from configuration files.
+    for value in settings.values_mut() {
+        *value = redact::text(value);
+    }
+
     Ok(AgentScan {
         agent: AgentId::ClaudeCode,
         installed,
@@ -434,6 +517,64 @@ fn collect_settings(
         if count > 0 {
             *hook_count += count;
         }
+    }
+    if source.scope == Scope::Managed
+        && object
+            .get("allowManagedPermissionRulesOnly")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        unknown_access.push(
+            UnknownAccess::new(
+                "Managed policy sets allowManagedPermissionRulesOnly",
+                Some(source.path.clone()),
+                "only managed permission rules apply, so deny rules written by allowctl are ignored",
+                RiskLevel::Critical,
+            )
+            .bypassing_policy(),
+        );
+    }
+    if object
+        .get("enableAllProjectMcpServers")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        unknown_access.push(
+            UnknownAccess::new(
+                "enableAllProjectMcpServers is enabled",
+                Some(source.path.clone()),
+                "every project .mcp.json server is approved automatically; allowctl does not edit this key",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
+    }
+    if let Some(servers) = object
+        .get("enabledMcpjsonServers")
+        .and_then(Value::as_array)
+    {
+        if !servers.is_empty() {
+            unknown_access.push(
+                UnknownAccess::new(
+                    format!("{} pre-approved project MCP server(s)", servers.len()),
+                    Some(source.path.clone()),
+                    "enabledMcpjsonServers approves .mcp.json servers without a prompt; allowctl does not edit this key",
+                    RiskLevel::High,
+                )
+                .bypassing_policy(),
+            );
+        }
+    }
+    if object.get("apiKeyHelper").is_some() {
+        unknown_access.push(
+            UnknownAccess::new(
+                "apiKeyHelper command",
+                Some(source.path.clone()),
+                "Claude Code runs this command outside the permission system; allowctl does not edit it",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
     }
     if let Some(plugins) = object.get("enabledPlugins").and_then(Value::as_object) {
         *plugin_count += plugins
@@ -536,7 +677,10 @@ fn collect_settings(
                     | "disableBypassPermissionsMode"
             ) {
                 unknown_access.push(UnknownAccess::new(
-                    format!("Unmodeled Claude Code permission setting '{key}'"),
+                    format!(
+                        "Unmodeled Claude Code permission setting {}",
+                        redact::text(key)
+                    ),
                     Some(source.path.clone()),
                     "allowctl does not understand this permission setting and cannot enforce it",
                     RiskLevel::Medium,
@@ -705,7 +849,8 @@ fn collect_mcp_servers(
             )
         };
 
-        let reason = format!("MCP server '{name}': {detail}");
+        let label = redact::text(name);
+        let reason = format!("MCP server '{label}': {detail}");
         let rule = PermissionRule::new(
             AgentId::ClaudeCode,
             Effect::Allow,
@@ -722,7 +867,7 @@ fn collect_mcp_servers(
             AgentId::ClaudeCode,
             level,
             RiskCategory::McpServer,
-            format!("MCP server '{name}' is configured"),
+            format!("MCP server '{label}' is configured"),
             format!("{detail}. {}", source.path.display()),
             vec![rule.id.clone()],
             Some(source.path.clone()),
@@ -732,7 +877,7 @@ fn collect_mcp_servers(
 
         if enabled {
             unknown_access.push(UnknownAccess::new(
-                format!("MCP server '{name}' tool surface"),
+                format!("MCP server '{label}' tool surface"),
                 Some(source.path.clone()),
                 "MCP tools are dynamic and are not individually enumerated in configuration",
                 RiskLevel::High,
@@ -958,7 +1103,7 @@ fn plan_claude(
             .any(|item| item.source.path == rule.source_path)
         {
             plan.skipped.push(SkippedAccess {
-                description: format!("{} rule {}", rule.effect, rule.raw),
+                description: format!("{} rule {} [{}]", rule.effect, rule.display, rule.id),
                 source: Some(rule.source_path.clone()),
                 reason: "grant is stored in a source that allowctl does not modify".to_string(),
             });
@@ -975,10 +1120,17 @@ fn plan_claude(
         for raw in base_denials(profile) {
             deny_rules.insert(raw.to_string());
         }
+        // A base denial such as `Bash` already covers every rule for that tool;
+        // copying the exact rule would duplicate any credential it carries.
+        let covered = base_denials(profile);
         for rule in &selected {
-            if rule.pool == "mcp"
+            let needs_exact = rule.pool == "mcp"
                 || rule.tool.eq_ignore_ascii_case("mcp")
-                || rule.risk.level == RiskLevel::Critical
+                || rule.risk.level == RiskLevel::Critical;
+            if needs_exact
+                && !covered
+                    .iter()
+                    .any(|tool| tool.eq_ignore_ascii_case(&rule.tool))
             {
                 deny_rules.insert(rule.raw.clone());
             }
@@ -1011,7 +1163,7 @@ fn plan_claude(
             if remove_additional {
                 if let Some((value, summary)) = changes.get_mut(&rule.source_path) {
                     if remove_from_array(value, "/permissions/additionalDirectories", &rule.raw) {
-                        summary.push(format!("remove additional directory {}", rule.raw));
+                        summary.push(format!("remove additional directory {}", rule.display));
                     }
                 }
             }
@@ -1025,7 +1177,10 @@ fn plan_claude(
                 _ => continue,
             };
             if remove_from_array(value, pointer, &rule.raw) {
-                summary.push(format!("remove {} rule {}", rule.effect, rule.raw));
+                summary.push(format!(
+                    "remove {} rule {} [{}]",
+                    rule.effect, rule.display, rule.id
+                ));
             }
         }
     }
@@ -1033,7 +1188,7 @@ fn plan_claude(
     if let Some((policy_value, summary)) = changes.get_mut(&policy_path) {
         for deny in &deny_rules {
             if ensure_array_contains(policy_value, "/permissions/deny", deny)? {
-                summary.push(format!("add deny rule {deny}"));
+                summary.push(format!("add deny rule {}", rule_label(deny)));
             }
         }
         if set_default_mode
@@ -1106,7 +1261,7 @@ fn plan_claude(
         plan.checks.push(Check::JsonArrayExcludes {
             path: rule.source_path.clone(),
             pointer: pointer.to_string(),
-            needle: rule.raw.clone(),
+            needle: Needle::new(&rule.raw, rule.display.clone()),
         });
     }
 
@@ -1116,7 +1271,7 @@ fn plan_claude(
         plan.checks.push(Check::JsonArrayContains {
             path: policy_path.clone(),
             pointer: "/permissions/deny".to_string(),
-            needle: deny.clone(),
+            needle: Needle::new(deny, rule_label(deny)),
         });
     }
     for path in &mode_paths {
@@ -1136,6 +1291,11 @@ fn plan_claude(
 
     plan.already_compliant = plan.actions.is_empty() && policy_writable;
     Ok(plan)
+}
+
+fn rule_label(raw: &str) -> String {
+    let parsed = parse_rule(raw);
+    redact::rule_display(&parsed.tool, parsed.specifier.as_deref())
 }
 
 fn should_remove_for_profile(rule: &PermissionRule, profile: Profile) -> bool {

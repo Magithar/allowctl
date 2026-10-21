@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use allowctl_core::discovery::{git_root, push_unique_source, DiscoveryContext};
+use allowctl_core::discovery::{
+    git_root, managed_preference_profiles, push_unique_source, DiscoveryContext,
+};
 use allowctl_core::fsutil;
+use allowctl_core::models::Needle;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
     Finding, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel, Scope, Selection,
     SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
 };
+use allowctl_core::redact;
 use allowctl_core::{Error, Result};
 use toml::Value;
 use toml_edit::{value, DocumentMut, Item, Table, Value as TomlItemValue};
@@ -145,6 +149,58 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         push_unique_source(&mut sources, source);
     }
 
+    // System config sits below the user file; legacy managed config overrides
+    // everything. Both are read-only to allowctl.
+    let mut layer_unknowns = Vec::new();
+    if let Some(dir) = &ctx.codex_system_dir {
+        for (file, scope) in [
+            ("config.toml", Scope::System),
+            ("managed_config.toml", Scope::Managed),
+        ] {
+            let path = dir.join(file);
+            if !path.exists() {
+                continue;
+            }
+            let mut source = ctx.source(
+                AgentId::Codex,
+                path.clone(),
+                scope,
+                SourceFormat::Toml,
+                false,
+                Some("system and managed Codex configuration is read-only"),
+            );
+            match fsutil::read_to_string(&path).and_then(|content| parse_toml(&path, &content)) {
+                Ok(value) => parsed.push((source.clone(), value)),
+                Err(error) => {
+                    source.readable = false;
+                    source.error = Some(error.to_string());
+                    had_errors = true;
+                    layer_unknowns.push(
+                        UnknownAccess::new(
+                            format!("Unreadable Codex {} configuration", scope),
+                            Some(path.clone()),
+                            "this layer applies to every session but could not be read",
+                            RiskLevel::High,
+                        )
+                        .bypassing_policy(),
+                    );
+                }
+            }
+            push_unique_source(&mut sources, source);
+        }
+    }
+    for profile in managed_preference_profiles(ctx, "com.openai.codex") {
+        layer_unknowns.push(
+            UnknownAccess::new(
+                "MDM-delivered Codex managed configuration or requirements",
+                Some(profile),
+                "allowctl cannot read configuration profiles, so effective permissions cannot be established",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
+    }
+
     parsed.sort_by_key(|(source, _)| source.precedence);
 
     let mut permissions = Vec::new();
@@ -163,6 +219,8 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
     let mut effective_sandbox: Option<(String, u16, PathBuf)> = None;
     let mut effective_network: Option<(bool, u16, PathBuf)> = None;
     let mut effective_permissions: Option<(String, u16, PathBuf)> = None;
+    let mut effective_web_search: Option<(String, u16, PathBuf)> = None;
+    let mut setting_sources_early: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut rule_dirs = vec![ctx.codex_home.join("rules")];
 
     for (source, root) in &parsed {
@@ -318,6 +376,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     continue;
                 };
                 mcp_count += 1;
+                let label = redact::text(name);
                 let enabled = server
                     .get("enabled")
                     .and_then(Value::as_bool)
@@ -337,7 +396,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     (
                         RiskLevel::High,
                         format!(
-                            "MCP server '{name}' is enabled via {transport}{}",
+                            "MCP server '{label}' is enabled via {transport}{}",
                             if env_count > 0 {
                                 format!(" with {env_count} environment variable(s)")
                             } else {
@@ -346,7 +405,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                         ),
                     )
                 } else {
-                    (RiskLevel::Low, format!("MCP server '{name}' is disabled"))
+                    (RiskLevel::Low, format!("MCP server '{label}' is disabled"))
                 };
                 let mut rule = PermissionRule::new(
                     AgentId::Codex,
@@ -366,14 +425,14 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                         AgentId::Codex,
                         level,
                         RiskCategory::McpServer,
-                        format!("MCP server '{name}' is enabled"),
+                        format!("MCP server '{label}' is enabled"),
                         format!("{reason}. {}", source.path.display()),
                         vec![rule.id.clone()],
                         Some(source.path.clone()),
                         source.mutable,
                     ));
                     unknown_access.push(UnknownAccess::new(
-                        format!("MCP server '{name}' tool surface"),
+                        format!("MCP server '{label}' tool surface"),
                         Some(source.path.clone()),
                         "MCP tools are dynamic and are not individually enumerated in configuration",
                         RiskLevel::High,
@@ -396,6 +455,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     continue;
                 }
                 plugin_count += 1;
+                let label = redact::text(name);
                 let mut rule = PermissionRule::new(
                     AgentId::Codex,
                     Effect::Allow,
@@ -409,7 +469,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     RiskAssessment::new(
                         RiskLevel::Medium,
                         RiskCategory::Plugin,
-                        format!("plugin '{name}' is enabled and can contribute tools"),
+                        format!("plugin '{label}' is enabled and can contribute tools"),
                     ),
                 );
                 rule.effective = true;
@@ -417,7 +477,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     AgentId::Codex,
                     RiskLevel::Medium,
                     RiskCategory::Plugin,
-                    format!("plugin '{name}' is enabled"),
+                    format!("plugin '{label}' is enabled"),
                     format!(
                         "plugins can add tools and MCP servers outside approval and sandbox settings ({})",
                         source.path.display()
@@ -448,6 +508,14 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         if table.get("shell_environment_policy").is_some() {
             has_shell_env_policy = true;
         }
+        if let Some(mode) = web_search_mode(table) {
+            if effective_web_search
+                .as_ref()
+                .is_none_or(|(_, precedence, _)| source.precedence >= *precedence)
+            {
+                effective_web_search = Some((mode, source.precedence, source.path.clone()));
+            }
+        }
     }
 
     mark_codex_overrides(&mut permissions);
@@ -468,16 +536,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                 rule.risk.level.label(),
                 rule.tool
             ),
-            format!(
-                "{} = {}{}. {}",
-                rule.tool,
-                rule.raw,
-                rule.specifier
-                    .as_ref()
-                    .map(|specifier| format!(" ({specifier})"))
-                    .unwrap_or_default(),
-                rule.risk.reasons.join("; ")
-            ),
+            format!("{}. {}", rule.display, rule.risk.reasons.join("; ")),
             vec![rule.id.clone()],
             Some(rule.source_path.clone()),
             rule.controllable,
@@ -486,12 +545,41 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
 
     if let Some((raw, precedence, path)) = &effective_permissions {
         warnings.push(format!(
-            "default_permissions = {raw:?} in {} overrides sandbox_mode; allowctl does not edit permission profiles",
+            "default_permissions = {} in {} overrides sandbox_mode; allowctl does not edit permission profiles",
+            redact::text(raw),
             path.display()
         ));
         effective_sandbox = Some((permissions_profile_sandbox(raw), *precedence, path.clone()));
         settings.insert("default_permissions".to_string(), raw.clone());
     }
+
+    // Codex defaults to the cached index, except under a full-access sandbox.
+    let web_search = match &effective_web_search {
+        Some((mode, _, path)) => {
+            setting_sources_early.insert("web_search".to_string(), path.clone());
+            mode.clone()
+        }
+        None if effective_sandbox
+            .as_ref()
+            .is_some_and(|(mode, _, _)| mode == "danger-full-access") =>
+        {
+            "live".to_string()
+        }
+        None => "cached".to_string(),
+    };
+    settings.insert("web_search".to_string(), web_search);
+
+    if let Some(dir) = &ctx.codex_system_dir {
+        check_requirements(
+            &dir.join("requirements.toml"),
+            &mut settings,
+            &mut effective_sandbox,
+            &mut layer_unknowns,
+        );
+    }
+
+    collect_profiles(ctx, &mut permissions, &mut layer_unknowns);
+    unknown_access.extend(layer_unknowns);
 
     for dir in &rule_dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -528,7 +616,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         }
     }
 
-    let mut setting_sources = BTreeMap::new();
+    let mut setting_sources = setting_sources_early;
     match &effective_approval {
         Some((value, _, path)) => {
             settings.insert("approval_policy".to_string(), value.clone());
@@ -662,6 +750,11 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         CoverageState::Partial
     };
 
+    // Setting values come straight from configuration files.
+    for value in settings.values_mut() {
+        *value = redact::text(value);
+    }
+
     Ok(AgentScan {
         agent: AgentId::Codex,
         installed,
@@ -678,6 +771,225 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         adapter_version: ADAPTER_INTERFACE_VERSION,
         warnings,
     })
+}
+
+/// `web_search` as configured in one layer, including the legacy feature flags.
+fn web_search_mode(table: &toml::map::Map<String, Value>) -> Option<String> {
+    if let Some(mode) = table.get("web_search").and_then(Value::as_str) {
+        return Some(mode.to_string());
+    }
+    let features = table.get("features").and_then(Value::as_table)?;
+    if features.get("web_search_request").and_then(Value::as_bool) == Some(true) {
+        Some("live".to_string())
+    } else if features.get("web_search_cached").and_then(Value::as_bool) == Some(true) {
+        Some("cached".to_string())
+    } else {
+        None
+    }
+}
+
+/// Managed requirements constrain which values Codex accepts. When they rule
+/// out the values allowctl writes, or pin a permissions profile, the effective
+/// policy is not the one in the user file.
+fn check_requirements(
+    path: &std::path::Path,
+    settings: &mut BTreeMap<String, String>,
+    effective_sandbox: &mut Option<(String, u16, PathBuf)>,
+    unknown_access: &mut Vec<UnknownAccess>,
+) {
+    if !path.exists() {
+        return;
+    }
+    let value = match fsutil::read_to_string(path)
+        .and_then(|content| parse_toml(&path.to_path_buf(), &content))
+    {
+        Ok(value) => value,
+        Err(_) => {
+            unknown_access.push(
+                UnknownAccess::new(
+                    "Unreadable Codex requirements.toml",
+                    Some(path.to_path_buf()),
+                    "managed requirements exist but could not be read",
+                    RiskLevel::High,
+                )
+                .bypassing_policy(),
+            );
+            return;
+        }
+    };
+    settings.insert("requirements".to_string(), path.display().to_string());
+    let allows = |key: &str, wanted: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .is_none_or(|items| items.iter().any(|item| item.as_str() == Some(wanted)))
+    };
+    if !allows("allowed_approval_policies", "on-request")
+        || !allows("allowed_sandbox_modes", "read-only")
+    {
+        unknown_access.push(
+            UnknownAccess::new(
+                "Codex requirements.toml rejects the restricted policy",
+                Some(path.to_path_buf()),
+                "allowed_approval_policies or allowed_sandbox_modes excludes on-request or read-only, so Codex will not run with the values allowctl writes",
+                RiskLevel::High,
+            )
+            .bypassing_policy(),
+        );
+    }
+    if let Some(profile) = value.get("default_permissions").and_then(Value::as_str) {
+        *effective_sandbox = Some((
+            permissions_profile_sandbox(profile),
+            Scope::Managed.precedence(),
+            path.to_path_buf(),
+        ));
+        settings.insert("default_permissions".to_string(), profile.to_string());
+    }
+}
+
+/// `$CODEX_HOME/<name>.config.toml` files apply only when Codex is launched with
+/// `--profile <name>`. They are configured, not effective, access: reported as
+/// residual so a restricted default cannot hide a permissive profile.
+fn collect_profiles(
+    ctx: &DiscoveryContext,
+    permissions: &mut Vec<PermissionRule>,
+    unknown_access: &mut Vec<UnknownAccess>,
+) {
+    let Ok(entries) = std::fs::read_dir(&ctx.codex_home) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".config.toml"))
+                .is_some_and(|name| !name.is_empty())
+        })
+        .collect();
+    files.sort();
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".config.toml"))
+            .unwrap_or_default()
+            .to_string();
+        let label = redact::text(&name);
+        let table =
+            match fsutil::read_to_string(&path).and_then(|content| parse_toml(&path, &content)) {
+                Ok(Value::Table(table)) => table,
+                _ => {
+                    unknown_access.push(
+                        UnknownAccess::new(
+                            format!("Unreadable Codex profile '{label}'"),
+                            Some(path.clone()),
+                            "the profile applies with --profile but could not be read",
+                            RiskLevel::High,
+                        )
+                        .bypassing_policy(),
+                    );
+                    continue;
+                }
+            };
+        let mut grants: Vec<(String, RiskAssessment)> = Vec::new();
+        if let Some(mode) = table.get("approval_policy").and_then(Value::as_str) {
+            if mode != "on-request" {
+                grants.push((
+                    format!("approval_policy {mode}"),
+                    classify_approval_policy(mode),
+                ));
+            }
+        }
+        if let Some(mode) = table.get("sandbox_mode").and_then(Value::as_str) {
+            if mode != "read-only" {
+                grants.push((format!("sandbox_mode {mode}"), classify_sandbox_mode(mode)));
+            }
+        }
+        if let Some(profile) = table.get("default_permissions").and_then(Value::as_str) {
+            let mode = permissions_profile_sandbox(profile);
+            if mode != "read-only" {
+                grants.push((
+                    format!("default_permissions {profile}"),
+                    classify_sandbox_mode(&mode),
+                ));
+            }
+        }
+        if table
+            .get("sandbox_workspace_write")
+            .and_then(Value::as_table)
+            .and_then(|sandbox| sandbox.get("network_access"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            grants.push((
+                "network_access true".to_string(),
+                RiskAssessment::new(
+                    RiskLevel::High,
+                    RiskCategory::NetworkEgress,
+                    "profile enables sandbox network access",
+                ),
+            ));
+        }
+        if let Some(mode) =
+            web_search_mode(&table).filter(|mode| matches!(mode.as_str(), "live" | "indexed"))
+        {
+            grants.push((
+                format!("web_search {mode}"),
+                RiskAssessment::new(
+                    RiskLevel::High,
+                    RiskCategory::NetworkEgress,
+                    "profile enables external web search",
+                ),
+            ));
+        }
+        if let Some(servers) = table.get("mcp_servers").and_then(Value::as_table) {
+            for (server, config) in servers {
+                let enabled = config
+                    .as_table()
+                    .and_then(|config| config.get("enabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if enabled {
+                    grants.push((
+                        format!("mcp_server {}", redact::text(server)),
+                        RiskAssessment::new(
+                            RiskLevel::High,
+                            RiskCategory::McpServer,
+                            "profile enables an MCP server",
+                        ),
+                    ));
+                }
+            }
+        }
+        if table.get("hooks").is_some() {
+            grants.push((
+                "hooks".to_string(),
+                RiskAssessment::new(
+                    RiskLevel::High,
+                    RiskCategory::Other,
+                    "profile configures hooks",
+                ),
+            ));
+        }
+        for (setting, risk) in grants {
+            let mut rule = PermissionRule::new(
+                AgentId::Codex,
+                Effect::Allow,
+                "profile_override",
+                "profile",
+                Some(format!("{label}: {setting}")),
+                format!("{name}: {setting}"),
+                path.clone(),
+                Scope::Profile,
+                false,
+                risk,
+            );
+            // Configured but inactive unless Codex is launched with --profile.
+            rule.effective = false;
+            permissions.push(rule);
+        }
+    }
 }
 
 /// Sandbox mode implied by a `default_permissions` profile name. Only the
@@ -896,7 +1208,7 @@ fn plan_codex(
         let original = fsutil::read_to_string(&path)?;
         let doc = original
             .parse::<DocumentMut>()
-            .map_err(|error| Error::invalid(&path, format!("invalid TOML document: {error}")))?;
+            .map_err(|error| Error::toml_message(&path, error.message(), error.span()))?;
         writable.push(WritableSource {
             source: ctx.source(AgentId::Codex, path, scope, SourceFormat::Toml, true, None),
             original,
@@ -914,7 +1226,8 @@ fn plan_codex(
 
     if let Some(name) = scan.settings.get("default_permissions") {
         plan.warnings.push(format!(
-            "default_permissions = {name:?} overrides sandbox_mode; the sandbox will not be read-only until it is removed"
+            "default_permissions = {} overrides sandbox_mode; the sandbox will not be read-only until it is removed",
+            redact::text(name)
         ));
     }
 
@@ -1006,7 +1319,7 @@ fn plan_codex(
                         | "plugin"
                 ) {
                     plan.skipped.push(SkippedAccess {
-                        description: format!("{} {}", rule.tool, rule.raw),
+                        description: format!("{} [{}]", rule.display, rule.id),
                         source: Some(rule.source_path.clone()),
                         reason: "this grant is not editable by the Codex adapter".to_string(),
                     });
@@ -1035,7 +1348,7 @@ fn plan_codex(
             .any(|item| item.source.path == rule.source_path)
         {
             plan.skipped.push(SkippedAccess {
-                description: format!("{} {}", rule.tool, rule.raw),
+                description: format!("{} [{}]", rule.display, rule.id),
                 source: Some(rule.source_path.clone()),
                 reason: "grant is stored in a source that allowctl does not modify".to_string(),
             });
@@ -1094,9 +1407,9 @@ fn apply_selected(
                         "sandbox_workspace_write".to_string(),
                         "writable_roots".to_string(),
                     ],
-                    needle: rule.raw.clone(),
+                    needle: Needle::new(&rule.raw, rule.display.clone()),
                 });
-                Ok(Some(format!("remove writable root {}", rule.raw)))
+                Ok(Some(format!("remove writable root {}", rule.display)))
             } else {
                 Ok(None)
             }
@@ -1115,7 +1428,7 @@ fn apply_selected(
                 ],
                 expected: "untrusted".to_string(),
             });
-            Ok(changed.then(|| format!("mark project {project} untrusted")))
+            Ok(changed.then(|| format!("mark project {} untrusted", redact::text(project))))
         }
         "mcp_server" => {
             let Some(name) = &rule.specifier else {
@@ -1131,7 +1444,7 @@ fn apply_selected(
                 ],
                 expected: "false".to_string(),
             });
-            Ok(changed.then(|| format!("disable MCP server {name}")))
+            Ok(changed.then(|| format!("disable MCP server {}", redact::text(name))))
         }
         "plugin" => {
             let Some(name) = &rule.specifier else {
@@ -1143,7 +1456,7 @@ fn apply_selected(
                 segments: vec!["plugins".to_string(), name.clone(), "enabled".to_string()],
                 expected: "false".to_string(),
             });
-            Ok(changed.then(|| format!("disable plugin {name}")))
+            Ok(changed.then(|| format!("disable plugin {}", redact::text(name))))
         }
         _ => Ok(None),
     }

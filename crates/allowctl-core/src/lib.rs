@@ -3,6 +3,7 @@ pub mod error;
 pub mod fsutil;
 pub mod id;
 pub mod models;
+pub mod redact;
 pub mod state;
 
 pub use error::{Error, Result};
@@ -37,7 +38,7 @@ pub fn diff_scans(from: &ScanReport, to: &ScanReport) -> ScanDiff {
             if before.risk.level != after.risk.level {
                 changed_risk.push(RiskChange {
                     id: (*id).to_string(),
-                    raw: after.raw.clone(),
+                    display: after.display.clone(),
                     before: before.risk.level,
                     after: after.risk.level,
                 });

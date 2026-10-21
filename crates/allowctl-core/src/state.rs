@@ -56,6 +56,10 @@ pub struct AppliedReceipt {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub grant_ids: Option<Vec<String>>,
+    /// Agents the operation was asked to restrict; `None` in older receipts
+    /// means every supported agent.
+    #[serde(default)]
+    pub target_agents: Option<Vec<AgentId>>,
     pub tool_version: String,
 }
 

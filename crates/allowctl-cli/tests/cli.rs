@@ -134,7 +134,7 @@ fn grant_id(scan: &Value, raw: &str) -> String {
         .expect("agents")
         .iter()
         .flat_map(|agent| agent["permissions"].as_array().expect("permissions"))
-        .find(|rule| rule["raw"] == raw && rule["effective"] == true)
+        .find(|rule| rule["display"] == raw && rule["effective"] == true)
         .and_then(|rule| rule["id"].as_str())
         .unwrap_or_else(|| panic!("grant {raw} not found"))
         .to_string()
@@ -168,12 +168,12 @@ fn scan_discovers_agents_without_mutating_or_leaking_secrets() {
         .as_array()
         .expect("claude permissions")
         .iter()
-        .any(|rule| rule["raw"] == "Bash(ls:*)"));
+        .any(|rule| rule["display"] == "Bash(ls:*)"));
     assert!(codex["permissions"]
         .as_array()
         .expect("codex permissions")
         .iter()
-        .any(|rule| rule["tool"] == "mcp_server" && rule["raw"] == "demo"));
+        .any(|rule| rule["tool"] == "mcp_server" && rule["display"] == "mcp_server(demo)"));
 
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_before);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_before);
@@ -530,7 +530,7 @@ fn diff_reports_permission_changes_between_scans() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|rule| rule["raw"] == "Write(src/**)"));
+        .any(|rule| rule["display"] == "Write(src/**)"));
 }
 
 #[test]
@@ -875,4 +875,227 @@ fn restore_with_a_damaged_snapshot_file_writes_nothing() {
     assert!(String::from_utf8_lossy(&restore.stderr).contains("integrity"));
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_applied);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_applied);
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn credentials_in_rules_never_reach_output_or_allowctl_state() {
+    const SECRETS: &[&str] = &[
+        "sk-ant-api03-RULESECRET0123456789",
+        "ghp_PATHSECRET0123456789abcdefABCDEF",
+        "hunter2-password-in-command",
+        "TOMLLINESECRET0123456789",
+    ];
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{
+          "allow":[
+            "Bash(curl -H \"Authorization: Bearer sk-ant-api03-RULESECRET0123456789\" https://api.example.com:*)",
+            "Read(/srv/ghp_PATHSECRET0123456789abcdefABCDEF/**)",
+            "Bash(mysql -u root -phunter2-password-in-command)"
+          ],
+          "ask":["WebFetch(domain:example.com)"]
+        }}"#,
+    );
+    fixture.write_codex(&codex_demo(&fixture.project));
+
+    let mut transcript = Vec::new();
+    for args in [
+        &["scan", "--all"][..],
+        &["scan", "--all", "--json"],
+        &["status"],
+        &["status", "--json"],
+        &["off", "--all", "--dry-run"],
+        &["off", "--all", "--dry-run", "--json"],
+        &["off", "--all", "--yes"],
+        &["verify"],
+        &["verify", "--json"],
+        &["diff"],
+        &["diff", "--json"],
+    ] {
+        let output = fixture.run(args);
+        transcript.extend_from_slice(&output.stdout);
+        transcript.extend_from_slice(&output.stderr);
+    }
+    // A revoke of one credential-bearing grant must not echo it either.
+    fixture.run_ok(&["restore", "--yes", "--force"]);
+    let scan = fixture.json(&["scan", "--all", "--json"]);
+    let id = agent(&scan, "claude_code")["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["display"] == "Bash(mysql …)")
+        .and_then(|rule| rule["id"].as_str())
+        .unwrap()
+        .to_string();
+    for args in [
+        &["revoke", "--grant", id.as_str(), "--dry-run"][..],
+        &["revoke", "--grant", id.as_str(), "--yes", "--json"],
+        &["verify", "--json"],
+    ] {
+        let output = fixture.run(args);
+        transcript.extend_from_slice(&output.stdout);
+        transcript.extend_from_slice(&output.stderr);
+    }
+
+    // A parse error must not quote the offending line.
+    fixture.write_codex("[mcp_servers.x]\nenv = { TOKEN = \"TOMLLINESECRET0123456789\" \n");
+    for args in [&["scan", "--all", "--json"][..], &["off", "--all", "--yes"]] {
+        let output = fixture.run(args);
+        transcript.extend_from_slice(&output.stdout);
+        transcript.extend_from_slice(&output.stderr);
+    }
+
+    let transcript = String::from_utf8_lossy(&transcript);
+    assert!(transcript.contains("Bash(curl …)"));
+    let mut state_files = Vec::new();
+    collect_files(&fixture.state, &mut state_files);
+    for secret in SECRETS {
+        assert!(!transcript.contains(secret), "{secret} leaked to output");
+        for file in &state_files {
+            // Snapshots hold exact prior bytes for restore; they are owner-only.
+            if file.components().any(|part| part.as_os_str() == "files") {
+                continue;
+            }
+            let contents = String::from_utf8_lossy(&fs::read(file).unwrap()).to_string();
+            assert!(
+                !contents.contains(secret),
+                "{secret} leaked to {}",
+                file.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn verify_only_evaluates_the_agents_an_operation_targeted() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    // Codex is installed but unrestricted; it is not the target.
+    fixture.write_codex("approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n");
+
+    let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PASS"), "{stdout}");
+    assert!(!stdout.contains("OpenAI Codex"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "claude"]).status.code(),
+        Some(0)
+    );
+    let other = fixture.run(&["verify", "--agent", "codex"]);
+    assert_ne!(other.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&other.stderr).contains("did not target"));
+
+    // After an --all operation, narrowing still reports the other agent honestly.
+    fixture.write_codex(&format!(
+        "{}\ndefault_permissions = \":workspace\"\n",
+        "approval_policy = \"never\""
+    ));
+    fixture.run(&["off", "--all", "--yes"]);
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "claude"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "codex"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn claude_settings_that_act_outside_permission_rules_prevent_pass() {
+    for extra in [
+        r#""enableAllProjectMcpServers": true"#,
+        r#""enabledMcpjsonServers": ["db"]"#,
+        r#""apiKeyHelper": "/usr/local/bin/get-key""#,
+    ] {
+        let fixture = Fixture::new();
+        fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+        fixture.write_claude(&format!(
+            r#"{{"permissions":{{"allow":["Bash"]}}, {extra}}}"#
+        ));
+        let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("INCOMPLETE"), "{extra}: {stdout}");
+        assert_eq!(fixture.run(&["verify"]).status.code(), Some(2), "{extra}");
+    }
+}
+
+#[test]
+fn claude_auto_mode_is_reset_and_flagged() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+    fixture.write_claude(r#"{"permissions":{"defaultMode":"auto"}}"#);
+    let scan = fixture.json(&["scan", "--all", "--json"]);
+    assert!(agent(&scan, "claude_code")["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["severity"] == "high"
+            && finding["title"].as_str().unwrap().contains("'auto'")));
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let user: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(user["permissions"]["defaultMode"], "default");
+}
+
+#[test]
+fn codex_profile_files_are_configured_not_effective_and_block_pass() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".claude")).unwrap();
+    fixture.write_codex("approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n");
+    fs::write(
+        fixture.home.join(".codex/yolo.config.toml"),
+        "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n",
+    )
+    .unwrap();
+
+    let scan = fixture.json(&["scan", "--agent", "codex", "--json"]);
+    let codex = agent(&scan, "codex");
+    assert_eq!(codex["settings"]["sandbox_mode"], "workspace-write");
+    let profile_rules: Vec<&Value> = codex["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| rule["pool"] == "profile_override")
+        .collect();
+    assert_eq!(profile_rules.len(), 2);
+    assert!(profile_rules
+        .iter()
+        .all(|rule| rule["effective"] == false && rule["scope"] == "profile"));
+
+    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("--profile"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+}
+
+#[test]
+fn codex_live_web_search_is_residual_under_off_but_not_readonly() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".claude")).unwrap();
+    fixture.write_codex("web_search = \"live\"\napproval_policy = \"never\"\n");
+
+    let output = fixture.run_ok(&["readonly", "--agent", "codex", "--yes"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+
+    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("web_search is live"));
 }

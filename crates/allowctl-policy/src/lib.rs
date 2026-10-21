@@ -165,6 +165,8 @@ pub fn build_plan(
             ));
         }
         merged.grant_ids = Some(ids.clone());
+    } else {
+        merged.target_agents = Some(report.agents.iter().map(|scan| scan.agent).collect());
     }
 
     Ok(PreparedPlan {
@@ -193,6 +195,7 @@ pub fn apply(
             checks: edit.checks.clone(),
             warnings: edit.warnings.clone(),
             grant_ids: edit.grant_ids.clone(),
+            target_agents: edit.target_agents.clone(),
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
         };
         store.save_receipt(&receipt)?;
@@ -324,6 +327,7 @@ pub fn apply(
         checks: edit.checks.clone(),
         warnings: edit.warnings.clone(),
         grant_ids: edit.grant_ids.clone(),
+        target_agents: edit.target_agents.clone(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
     };
 
@@ -368,26 +372,57 @@ pub fn apply(
     })
 }
 
-pub fn verify(ctx: &DiscoveryContext, store: &Store) -> Result<VerifyReport> {
+/// Verify the last applied operation. Only the agents that operation targeted
+/// are evaluated; `agent` narrows that further and must be one of them.
+pub fn verify(
+    ctx: &DiscoveryContext,
+    store: &Store,
+    agent: Option<AgentId>,
+) -> Result<VerifyReport> {
     let receipt = store.latest_receipt()?.ok_or_else(|| {
         Error::not_found(
             "no applied operation was recorded; run allowctl off or allowctl readonly first",
         )
     })?;
 
-    let mut checks = Vec::new();
-    for check in &receipt.checks {
-        checks.push(evaluate_check(check));
+    let mut report = scan(ctx, None)?;
+    store.save_scan(&report)?;
+    let mut scope: Option<Vec<AgentId>> = receipt.target_agents.clone();
+    if let Some(agent) = agent {
+        if scope
+            .as_ref()
+            .is_some_and(|agents| !agents.contains(&agent))
+        {
+            return Err(Error::policy(format!(
+                "the last applied operation did not target {}",
+                agent.display_name()
+            )));
+        }
+        scope = Some(vec![agent]);
+    }
+    if let Some(agents) = &scope {
+        report.agents.retain(|scan| agents.contains(&scan.agent));
     }
 
-    let report = scan(ctx, None)?;
+    let mut checks = Vec::new();
+    for check in &receipt.checks {
+        let in_scope = agent.is_none()
+            || report.agents.iter().any(|scan| {
+                scan.sources
+                    .iter()
+                    .any(|source| source.path == check.path())
+            });
+        if in_scope {
+            checks.push(evaluate_check(check));
+        }
+    }
+
     let violations = match &receipt.grant_ids {
         Some(ids) => grant_violations(&report, ids),
         None => policy_violations(&report, receipt.profile),
     };
     let failed_checks = checks.iter().filter(|check| !check.passed).count();
     let failures = failed_checks + violations.len();
-    store.save_scan(&report)?;
 
     store.audit(&audit_event(
         "verify",
@@ -614,7 +649,15 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
             let value = read_json(path)?;
             match value.pointer(pointer) {
                 Some(actual) if actual == expected => Ok(format!("found {actual}")),
-                Some(actual) => Err(format!("expected {expected}, found {actual}")),
+                Some(actual) => Err(format!(
+                    "expected {expected}, found {}",
+                    allowctl_core::redact::text(
+                        &actual
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| actual.to_string())
+                    )
+                )),
                 None => Err(format!("missing JSON pointer {pointer}")),
             }
         }
@@ -630,10 +673,13 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
             let array = actual
                 .as_array()
                 .ok_or_else(|| format!("{pointer} is not an array"))?;
-            if array.iter().any(|item| item.as_str() == Some(needle)) {
-                Err(format!("{needle:?} is still present"))
+            if array
+                .iter()
+                .any(|item| item.as_str().is_some_and(|item| needle.matches(item)))
+            {
+                Err(format!("{} is still present", needle.label))
             } else {
-                Ok(format!("{needle:?} is absent"))
+                Ok(format!("{} is absent", needle.label))
             }
         }
         Check::JsonArrayContains {
@@ -648,10 +694,13 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
             let array = actual
                 .as_array()
                 .ok_or_else(|| format!("{pointer} is not an array"))?;
-            if array.iter().any(|item| item.as_str() == Some(needle)) {
-                Ok(format!("{needle:?} is present"))
+            if array
+                .iter()
+                .any(|item| item.as_str().is_some_and(|item| needle.matches(item)))
+            {
+                Ok(format!("{} is present", needle.label))
             } else {
-                Err(format!("{needle:?} is missing"))
+                Err(format!("{} is missing", needle.label))
             }
         }
         Check::TomlValueEquals {
@@ -687,10 +736,13 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
             let array = actual
                 .as_array()
                 .ok_or_else(|| format!("{} is not an array", segments.join(".")))?;
-            if array.iter().any(|item| item.as_str() == Some(needle)) {
-                Err(format!("{needle:?} is still present"))
+            if array
+                .iter()
+                .any(|item| item.as_str().is_some_and(|item| needle.matches(item)))
+            {
+                Err(format!("{} is still present", needle.label))
             } else {
-                Ok(format!("{needle:?} is absent"))
+                Ok(format!("{} is absent", needle.label))
             }
         }
     }
@@ -725,7 +777,10 @@ fn compare_toml(value: &toml::Value, expected: &str) -> std::result::Result<Stri
     if actual == expected {
         Ok(format!("found {actual}"))
     } else {
-        Err(format!("expected {expected}, found {actual}"))
+        Err(format!(
+            "expected {expected}, found {}",
+            allowctl_core::redact::text(&actual)
+        ))
     }
 }
 
@@ -777,8 +832,8 @@ fn grant_violations(report: &ScanReport, grant_ids: &[String]) -> Vec<PolicyViol
                 rule.agent,
                 rule.risk.level.max(RiskLevel::High),
                 format!(
-                    "selected grant remains enabled: {} ({})",
-                    rule.raw, rule.scope
+                    "selected grant remains enabled: {} [{}] ({})",
+                    rule.display, rule.id, rule.scope
                 ),
                 Some(rule.source_path.clone()),
             )
@@ -790,7 +845,7 @@ fn grant_violations(report: &ScanReport, grant_ids: &[String]) -> Vec<PolicyViol
 
 fn claude_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<PolicyViolation>) {
     if let Some(mode) = scan.settings.get("defaultMode") {
-        if matches!(mode.as_str(), "bypassPermissions" | "acceptEdits") {
+        if !matches!(mode.as_str(), "default" | "plan" | "dontAsk") {
             violations.push(
                 PolicyViolation::new(
                     AgentId::ClaudeCode,
@@ -831,8 +886,8 @@ fn claude_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Po
                 AgentId::ClaudeCode,
                 rule.risk.level.max(RiskLevel::High),
                 format!(
-                    "{} permission remains: {} ({})",
-                    rule.effect, rule.raw, rule.scope
+                    "{} permission remains: {} [{}] ({})",
+                    rule.effect, rule.display, rule.id, rule.scope
                 ),
                 Some(rule.source_path.clone()),
             )
@@ -873,8 +928,9 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
                 RiskLevel::High,
                 match scan.settings.get("default_permissions") {
                     Some(name) => format!(
-                        "default_permissions = {name} overrides sandbox_mode; effective sandbox is {} instead of read-only",
-                        sandbox.unwrap_or("unset")
+                        "default_permissions = {} overrides sandbox_mode; effective sandbox is {} instead of read-only",
+                        allowctl_core::redact::text(name),
+                        allowctl_core::redact::text(sandbox.unwrap_or("unset"))
                     ),
                     None => format!(
                         "sandbox_mode is {} instead of read-only",
@@ -902,6 +958,44 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
         );
     }
 
+    if profile == Profile::Off {
+        if let Some(mode) = scan
+            .settings
+            .get("web_search")
+            .filter(|mode| matches!(mode.as_str(), "live" | "indexed"))
+        {
+            violations.push(
+                PolicyViolation::new(
+                    AgentId::Codex,
+                    RiskLevel::High,
+                    format!("web_search is {mode}; external search is not restricted by allowctl"),
+                    scan.setting_sources.get("web_search").cloned(),
+                )
+                .controllable(false),
+            );
+        }
+    }
+
+    // Profiles are inactive by default but restore their access with --profile.
+    for rule in scan
+        .permissions
+        .iter()
+        .filter(|rule| rule.pool == "profile_override")
+    {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::Codex,
+                rule.risk.level.max(RiskLevel::High),
+                format!(
+                    "{} applies when launched with --profile [{}]",
+                    rule.display, rule.id
+                ),
+                Some(rule.source_path.clone()),
+            )
+            .controllable(false),
+        );
+    }
+
     for rule in scan.permissions.iter() {
         if !rule.effective || !rule.is_grant() {
             continue;
@@ -919,7 +1013,7 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
                 PolicyViolation::new(
                     AgentId::Codex,
                     rule.risk.level.max(RiskLevel::High),
-                    format!("{} remains enabled: {}", rule.tool, rule.raw),
+                    format!("{} remains enabled [{}]", rule.display, rule.id),
                     Some(rule.source_path.clone()),
                 )
                 .controllable(controllable),

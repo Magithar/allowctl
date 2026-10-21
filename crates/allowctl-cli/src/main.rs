@@ -82,7 +82,10 @@ enum Command {
         yes: bool,
     },
     #[command(about = "Verify the last applied policy and report remaining access")]
-    Verify,
+    Verify {
+        #[arg(long, value_parser = parse_agent, help = "Verify one targeted agent")]
+        agent: Option<AgentId>,
+    },
     #[command(about = "Restore configuration from a snapshot")]
     Restore {
         #[arg(long, help = "Snapshot id (defaults to the latest snapshot)")]
@@ -183,8 +186,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 cli.json,
             )
         }
-        Command::Verify => {
-            let report = allowctl_policy::verify(&ctx, &store)?;
+        Command::Verify { agent } => {
+            let report = allowctl_policy::verify(&ctx, &store, agent)?;
             if cli.json {
                 output::print_json(&verify_json(&report))?;
             } else {
@@ -369,7 +372,7 @@ fn maybe_verify(
     if store.latest_receipt()?.is_none() {
         return Ok(None);
     }
-    allowctl_policy::verify(ctx, store).map(Some)
+    allowctl_policy::verify(ctx, store, None).map(Some)
 }
 
 fn exit_for_apply(verify: Option<&VerifyReport>) -> ExitCode {

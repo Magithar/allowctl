@@ -57,7 +57,7 @@ allowctl off --all --yes
 | `off` | Deny shell, writes, delegation, MCP, network, and trusted-project access. |
 | `readonly` | Preserve reads and network, deny shell, writes, delegation, MCP, and sandbox escalation. |
 | `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
-| `verify [--json]` | Re-evaluate saved checks and rescan for remaining modeled access. |
+| `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
 | `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. |
 | `diff [--json]` | Compare the two most recent scans. |
 
@@ -106,6 +106,7 @@ Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMod
 - Before writing, allowctl re-hashes each target and aborts on a conflict.
 - If a write or receipt fails, already-written files are rolled back.
 - Snapshot IDs and stored filenames are validated; symlinked configuration is never modified.
+- Raw permission-rule text is never printed or persisted by allowctl. Rules are shown as redacted summaries such as `Bash(curl …)` plus a stable id; receipts store a SHA-256 of a rule instead of the rule. Only snapshots hold exact prior bytes, for restore.
 - MCP environment values are never printed; output redacts control characters.
 
 ## Configuration discovery
@@ -115,7 +116,7 @@ Claude Code:
 - `$CLAUDE_CONFIG_DIR` or `~/.claude/settings.json`
 - `.claude/settings.json` in the working directory
 - `.claude/settings.local.json` at the git root and, as a legacy location, in the working directory
-- managed settings (read-only)
+- managed settings, read-only: the server-managed cache (`~/.claude/remote-settings.json`), `managed-settings.json`, `managed-settings.d/*.json`, and `managed-mcp.json` in the system directory; an MDM profile (`com.anthropic.claudecode`) is detected but cannot be read, so it reports `INCOMPLETE`
 - `~/.claude.json` project `allowedTools`/`mcpServers` (read-only)
 - project `.mcp.json`
 
@@ -125,6 +126,9 @@ Codex:
 - project `.codex/config.toml` layers from the project root (git root, else the working directory) down to the working directory, only when that project root is trusted in the user config
 - `default_permissions`, which overrides `sandbox_mode` (reported, not edited)
 - execution-policy rule files in `~/.codex/rules` and trusted project `.codex/rules` (reported, not edited)
+- `/etc/codex/config.toml` (below the user file), `/etc/codex/managed_config.toml` (overrides it), `/etc/codex/requirements.toml`, and the `com.openai.codex` MDM profile, all read-only
+- `$CODEX_HOME/<name>.config.toml` profiles, reported as configured but not effective; they apply only with `--profile` and block a PASS when permissive
+- `web_search`, including the legacy feature flags
 
 See [docs/architecture.md](docs/architecture.md) and [docs/threat-model.md](docs/threat-model.md).
 

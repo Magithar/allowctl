@@ -20,12 +20,10 @@ pub enum Error {
         source: serde_json::Error,
     },
 
-    #[error("{path}: invalid TOML: {source}")]
-    Toml {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
+    /// The parser's own rendering quotes the offending source line, which can
+    /// hold a credential, so only the message and byte offset are kept.
+    #[error("{path}: invalid TOML: {message}")]
+    Toml { path: PathBuf, message: String },
 
     #[error("{path}: invalid configuration: {message}")]
     InvalidConfig { path: PathBuf, message: String },
@@ -72,9 +70,21 @@ impl Error {
     }
 
     pub fn toml(path: impl Into<PathBuf>, source: toml::de::Error) -> Self {
+        Self::toml_message(path, source.message(), source.span())
+    }
+
+    pub fn toml_message(
+        path: impl Into<PathBuf>,
+        message: &str,
+        span: Option<std::ops::Range<usize>>,
+    ) -> Self {
+        let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
         Self::Toml {
             path: path.into(),
-            source,
+            message: match span {
+                Some(span) => format!("{message} (at byte {})", span.start),
+                None => message,
+            },
         }
     }
 

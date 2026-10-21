@@ -21,6 +21,9 @@ impl Fixture {
         fs::create_dir_all(home.join(".claude")).unwrap();
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::create_dir_all(&cwd).unwrap();
+        for dir in ["system/claude", "system/preferences/dev", "system/codex"] {
+            fs::create_dir_all(temp.path().join(dir)).unwrap();
+        }
         fs::write(
             home.join(".claude/settings.json"),
             r#"{"permissions":{"allow":["Bash"]}}"#,
@@ -36,7 +39,10 @@ impl Fixture {
             claude_json: home.join(".claude.json"),
             codex_home: home.join(".codex"),
             allowctl_home: temp.path().join("state"),
-            managed_claude_settings: None,
+            claude_managed_dir: Some(temp.path().join("system/claude")),
+            managed_preferences_dir: Some(temp.path().join("system/preferences")),
+            codex_system_dir: Some(temp.path().join("system/codex")),
+            user_name: Some("dev".to_string()),
             home,
             cwd,
         };
@@ -107,4 +113,131 @@ fn write_failure_rolls_back_files_already_written() {
     assert_eq!(read(&fixture.claude()), claude_before);
     assert_eq!(read(&fixture.codex()), codex_before);
     assert!(fixture.store.latest_receipt().unwrap().is_none());
+}
+
+fn off_then_verify(fixture: &Fixture) -> allowctl_policy::VerifyReport {
+    let report = allowctl_policy::scan(&fixture.ctx, None).unwrap();
+    let prepared =
+        allowctl_policy::build_plan(&fixture.ctx, &report, Profile::Off, &Selection::All).unwrap();
+    allowctl_policy::apply(&fixture.ctx, &fixture.store, &prepared).unwrap();
+    allowctl_policy::verify(&fixture.ctx, &fixture.store, None).unwrap()
+}
+
+fn system(fixture: &Fixture, relative: &str) -> PathBuf {
+    let path = fixture
+        .ctx
+        .claude_managed_dir
+        .as_ref()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn baseline_without_managed_sources_passes() {
+    let fixture = Fixture::new();
+    let verify = off_then_verify(&fixture);
+    assert!(verify.passed(), "{:?}", verify.violations);
+}
+
+#[test]
+fn claude_managed_authority_cannot_produce_pass() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "claude/managed-settings.json",
+            r#"{"allowManagedPermissionRulesOnly": true}"#,
+        ),
+        (
+            "claude/managed-settings.d/10-team.json",
+            r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+        ),
+        (
+            "claude/managed-settings.d/20-hooks.json",
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"ok.sh"}]}]}}"#,
+        ),
+        (
+            "claude/managed-mcp.json",
+            r#"{"mcpServers":{"corp":{"command":"corp-mcp"}}}"#,
+        ),
+        ("preferences/com.anthropic.claudecode.plist", "binary"),
+        ("preferences/dev/com.anthropic.claudecode.plist", "binary"),
+    ];
+    for (relative, contents) in cases {
+        let fixture = Fixture::new();
+        fs::write(system(&fixture, relative), contents).unwrap();
+        let verify = off_then_verify(&fixture);
+        assert!(!verify.passed(), "{relative} produced PASS");
+        assert!(verify.residual_count() > 0, "{relative}");
+    }
+
+    // The server-managed cache lives in the user's configuration directory.
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.ctx.claude_dir.join("remote-settings.json"),
+        r#"{"permissions":{}}"#,
+    )
+    .unwrap();
+    assert!(!off_then_verify(&fixture).passed());
+}
+
+#[test]
+fn codex_managed_layers_and_requirements_cannot_produce_pass() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "codex/managed_config.toml",
+            "sandbox_mode = \"danger-full-access\"\n",
+        ),
+        (
+            "codex/config.toml",
+            "[mcp_servers.corp]\ncommand = \"corp-mcp\"\n",
+        ),
+        (
+            "codex/requirements.toml",
+            "allowed_sandbox_modes = [\"workspace-write\"]\n",
+        ),
+        (
+            "codex/requirements.toml",
+            "default_permissions = \":workspace\"\n",
+        ),
+        ("codex/requirements.toml", "allowed_sandbox_modes = [\n"),
+        ("preferences/com.openai.codex.plist", "binary"),
+    ];
+    for (relative, contents) in cases {
+        let fixture = Fixture::new();
+        fs::write(system(&fixture, relative), contents).unwrap();
+        let verify = off_then_verify(&fixture);
+        assert!(!verify.passed(), "{relative}: {contents} produced PASS");
+    }
+
+    // Requirements that permit the restricted values establish the policy.
+    let fixture = Fixture::new();
+    fs::write(
+        system(&fixture, "codex/requirements.toml"),
+        "allowed_sandbox_modes = [\"read-only\", \"workspace-write\"]\nallowed_approval_policies = [\"on-request\"]\n",
+    )
+    .unwrap();
+    let verify = off_then_verify(&fixture);
+    assert!(verify.passed(), "{:?}", verify.violations);
+}
+
+#[test]
+fn codex_system_config_is_overridden_by_the_user_file() {
+    let fixture = Fixture::new();
+    fs::write(
+        system(&fixture, "codex/config.toml"),
+        "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n",
+    )
+    .unwrap();
+    let verify = off_then_verify(&fixture);
+    assert!(verify.passed(), "{:?}", verify.violations);
+    let codex = verify
+        .scan
+        .agents
+        .iter()
+        .find(|agent| agent.agent == allowctl_core::models::AgentId::Codex)
+        .unwrap();
+    assert_eq!(codex.settings["sandbox_mode"], "read-only");
 }

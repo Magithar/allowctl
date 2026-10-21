@@ -1,0 +1,174 @@
+//! Display-safe summaries of configuration text.
+//!
+//! Permission rules are free-form: Claude Code records approved commands
+//! verbatim, so a rule can carry a token, password, or signed URL. Nothing that
+//! leaves the process (terminal, JSON, saved scans, receipts, audit log, errors)
+//! may contain raw rule text. Rules are identified by their stable id and shown
+//! through these summaries; exact bytes live only in owner-only snapshots.
+
+const ELLIPSIS: &str = "…";
+const MAX_SAFE_LEN: usize = 120;
+
+const SECRET_MARKERS: &[&str] = &[
+    "token",
+    "secret",
+    "passw",
+    "passwd",
+    "bearer",
+    "apikey",
+    "api_key",
+    "api-key",
+    "authorization",
+    "credential",
+    "private",
+    "session",
+    "cookie",
+    "signature",
+    "sig=",
+    "key=",
+];
+
+const SHELL_TOOLS: &[&str] = &["bash", "shell", "exec", "execute", "terminal"];
+
+/// Summary of a permission rule, for example `Bash(curl …)` or `Read(src/**)`.
+pub fn rule_display(tool: &str, specifier: Option<&str>) -> String {
+    let tool_label = if is_identifier(tool) { tool } else { "<rule>" };
+    match specifier {
+        None => tool_label.to_string(),
+        Some(specifier) => {
+            let summary = if SHELL_TOOLS.contains(&tool.to_ascii_lowercase().as_str()) {
+                command_summary(specifier)
+            } else {
+                text(specifier)
+            };
+            format!("{tool_label}({summary})")
+        }
+    }
+}
+
+/// `value` when it cannot plausibly carry a credential, otherwise `…`.
+pub fn text(value: &str) -> String {
+    if looks_safe(value) {
+        value.to_string()
+    } else {
+        ELLIPSIS.to_string()
+    }
+}
+
+/// Only the executable of a shell command; arguments routinely carry secrets.
+fn command_summary(command: &str) -> String {
+    let command = command.trim();
+    if matches!(command, "" | "*" | "**") {
+        return command.to_string();
+    }
+    let first = command.split_whitespace().next().unwrap_or("");
+    let base = first.trim_end_matches(":*");
+    let suffix = &first[base.len()..];
+    let program = base.rsplit('/').next().unwrap_or(base);
+    if !is_identifier(program) || !looks_safe(program) {
+        return ELLIPSIS.to_string();
+    }
+    match command[first.len()..].trim() {
+        "" => format!("{program}{suffix}"),
+        rest @ ("*" | ":*") => format!("{program}{suffix} {rest}"),
+        _ => format!("{program} {ELLIPSIS}"),
+    }
+}
+
+fn is_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
+}
+
+fn looks_safe(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_SAFE_LEN {
+        return false;
+    }
+    if !value.chars().all(|ch| {
+        ch.is_ascii_alphanumeric()
+            || matches!(
+                ch,
+                ' ' | '.' | '/' | '~' | '*' | ':' | '_' | '-' | '+' | ',' | '@' | '(' | ')'
+            )
+    }) {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if SECRET_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return false;
+    }
+    // Long unbroken alphanumeric runs look like keys, hashes, or tokens.
+    let mut run = 0usize;
+    let mut digits = false;
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
+            run += 1;
+            digits |= ch.is_ascii_digit();
+            if run >= 32 || (run >= 16 && digits) {
+                return false;
+            }
+        } else {
+            run = 0;
+            digits = false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_rules_show_only_the_program() {
+        assert_eq!(rule_display("Bash", None), "Bash");
+        assert_eq!(rule_display("Bash", Some("ls:*")), "Bash(ls:*)");
+        assert_eq!(rule_display("Bash", Some("npm test *")), "Bash(npm …)");
+        assert_eq!(rule_display("Bash", Some("git push")), "Bash(git …)");
+        assert_eq!(
+            rule_display(
+                "Bash",
+                Some("curl -H \"Authorization: Bearer sk-ant-api03-abcdef\" https://x")
+            ),
+            "Bash(curl …)"
+        );
+        assert_eq!(
+            rule_display("Bash", Some("GITHUB_TOKEN=ghp_abc123 gh pr list")),
+            "Bash(…)"
+        );
+        assert_eq!(rule_display("Bash", Some("/usr/bin/env:*")), "Bash(env:*)");
+    }
+
+    #[test]
+    fn paths_and_names_are_kept_when_they_look_safe() {
+        assert_eq!(rule_display("Read", Some("src/**")), "Read(src/**)");
+        assert_eq!(
+            rule_display("WebFetch", Some("domain:example.com")),
+            "WebFetch(domain:example.com)"
+        );
+        assert_eq!(
+            rule_display("mcp", Some("mcp__github__list")),
+            "mcp(mcp__github__list)"
+        );
+    }
+
+    #[test]
+    fn credential_shaped_text_is_withheld() {
+        for value in [
+            "https://x.io/?token=abc",
+            "ghp_0123456789abcdefABCDEF0123456789",
+            "sk-ant-api03-ABCDEFGH12345678",
+            "~/.secrets/key",
+            "Bearer abc",
+            "a=b",
+            "line\nbreak",
+            "\u{1b}[31m",
+        ] {
+            assert_eq!(text(value), ELLIPSIS, "{value:?}");
+        }
+        assert_eq!(rule_display("We\u{1b}b", Some("x")), "<rule>(x)");
+    }
+}
