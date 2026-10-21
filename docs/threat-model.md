@@ -6,7 +6,7 @@
 
 ### Assets
 
-- Agent configuration files: Claude `settings*.json`, `~/.claude.json`, project `.mcp.json`; Codex `config.toml`.
+- Agent configuration files: Claude `settings*.json`, `~/.claude.json`, project `.mcp.json`; Codex `config.toml`; Gemini `settings.json`, `trustedFolders.json`, `policies/*.toml`, and `allowctl-policy.toml`.
 - Credentials and session material referenced by those files, including MCP environment variables.
 - Snapshot contents, which may contain secrets copied from configuration.
 - The audit trail.
@@ -25,6 +25,10 @@
 | Threat | Mitigation |
 | --- | --- |
 | Scanning mutates configuration | Adapters are read-only; only the policy layer writes, after snapshot and confirmation. |
+| Gemini workspace policy is ignored at runtime | allowctl writes a user-level policy listed in `policyPaths`; workspace policy files are not treated as enforcement. |
+| Stale or broad Gemini folder trust grants project settings | Trust is parsed with longest-path precedence and reported as residual; allowctl does not widen trust and does not edit `trustedFolders.json`. |
+| A user policy file replaces or shadows allowctl rules | Only a marked allowctl file is written; `.gemini/policies/*.toml` and admin paths are scanned and shadowing is reported. Admin policy remains residual. |
+| Gemini policy precedence collision | allowctl rules use priority 999 within the user tier; admin policy still outranks user policy and is reported as residual. |
 | Concurrent edit overwritten during apply | Every target is re-hashed against the plan immediately before writing; mismatch aborts before any write. |
 | Partial write leaves broken config | Temp file + `fsync` + atomic rename; rollback of all attempted files on failure. |
 | Crash after some writes | Snapshot and receipt are written before/after; restore can recover exact bytes. |
@@ -35,7 +39,7 @@
 | Secret leakage in output and state | Rule text is held in memory only; output, JSON, scans, receipts, and the audit log carry redacted summaries, ids, and digests. Parser errors omit source lines. MCP env values are never printed; control characters are sanitized. |
 | Secret leakage in snapshots | Snapshots are stored `0600` in `0700` directories and documented as secret-bearing. |
 | Unbounded terminal output | Human output is capped; full data is available via `--json`. |
-| False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. Managed policy (server cache, MDM, files, requirements), hooks, plugins, launch profiles, and other authority allowctl cannot read or edit block a PASS. |
+| False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. Managed policy (server cache, MDM, files, requirements), hooks, plugins, extensions, trusted folders, launch profiles, and other authority allowctl cannot read or edit block a PASS. |
 | Hostile config strings (ANSI escapes) | Human output sanitizes control characters except tab. |
 | Invalid JSON/TOML | Parse failure downgrades coverage or aborts mutation; files are never rewritten from a failed parse. |
 | Two adapters editing one file | Merge rejects duplicate target paths. |
@@ -47,11 +51,11 @@
 1. **Same-user attacker.** A process with the user's privileges can modify state, configs, or snapshots. Hashes detect accidental and simple tampering but are not a signature. This includes an AI agent that still has shell or write access: it could edit the configuration directly or run `allowctl restore`. allowctl cannot distinguish an agent from a human under the same OS account, and does not treat `--yes`, process names, or environment variables as proof of either. Denying an agent's shell tool blocks that path only; other tools, running processes, hooks, plugins, and integrations may still act. A future agent integration may let agents reduce permissions, but restoring them should require independent human authorization; that is a goal, not a current guarantee.
 2. **TOCTOU.** Path checks and rename are not atomic against an attacker who can write the target directory. Atomic rename limits the impact to replacing a link, not following it.
 3. **Secrets in snapshots.** The exact prior configuration is required for exact restore; it may contain tokens. Protection is filesystem permissions, not encryption.
-4. **Uncontrollable access.** OAuth credentials, live sessions, hooks, plugins, runtime flags, and MCP tool surfaces remain. These are reported, not revoked.
-5. **Managed policy.** Enterprise-managed settings may override local denials. The adapter marks managed sources read-only and verification reports the resulting access as residual.
+4. **Uncontrollable access.** OAuth credentials, live sessions, hooks, plugins, extensions, trusted folders, runtime flags, custom tool commands, and MCP tool surfaces remain. These are reported, not revoked.
+5. **Managed policy.** Enterprise-managed settings may override local denials. The adapter marks managed and Gemini admin policy sources read-only and verification reports the resulting access as residual.
 6. **Version drift.** Agent configuration schemas can change. Unknown settings are labeled unknown where recognized; otherwise they may be outside the modeled surface. The adapter interface version is recorded in scans.
-7. **Codex trust semantics.** Project config is loaded only when trusted in user config. Changing trust outside allowctl can change the effective configuration between plan and apply; hash checks protect file contents, not semantic reachability.
-8. **No config, no enforcement.** If an installed agent has no writable configuration file, allowctl does not fabricate one. Verification fails rather than claiming success.
+7. **Trust semantics.** Codex project config is loaded only when trusted in user config. Gemini project settings are loaded only when the folder is trusted; trust checking defaults to enabled and the current folder is trusted only when a matching entry says so. Changing either trust store outside allowctl can change effective configuration between plan and apply; hash checks protect file contents, not semantic reachability.
+8. **No config, no enforcement.** Codex requires an existing writable config. Claude and Gemini settings are created only when their configuration directory exists; without a usable configuration location, allowctl does not fabricate one and verification fails rather than claiming success.
 
 ## Verification criteria
 
@@ -60,5 +64,6 @@
 - Apply fails closed on any pre-write hash mismatch.
 - The snapshot restores exact bytes and modes.
 - `verify` distinguishes controllable failures from residual access and exits non-zero on either.
+- Gemini apply writes the marked user policy, keeps unrelated settings, and does not edit `trustedFolders.json` or admin policy.
 - No MCP environment value appears in stdout or stderr.
 - A snapshot id containing path traversal is rejected before any read or write outside the state directory.

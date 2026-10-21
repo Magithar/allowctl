@@ -13,6 +13,13 @@ pub struct DiscoveryContext {
     pub claude_dir: PathBuf,
     pub claude_json: PathBuf,
     pub codex_home: PathBuf,
+    pub gemini_dir: PathBuf,
+    /// System-wide Gemini defaults loaded before user settings.
+    pub gemini_system_defaults: PathBuf,
+    /// System-wide Gemini settings, which override user settings.
+    pub gemini_system_settings: PathBuf,
+    pub gemini_system_policies_dir: PathBuf,
+    pub gemini_trusted_folders: PathBuf,
     pub allowctl_home: PathBuf,
     /// System directory holding `managed-settings.json`, `managed-settings.d/`,
     /// and `managed-mcp.json`.
@@ -40,6 +47,24 @@ impl DiscoveryContext {
         let codex_home = env::var_os("CODEX_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".codex"));
+        let gemini_home = env::var_os("GEMINI_CLI_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.clone());
+        let gemini_dir = gemini_home.join(".gemini");
+        let gemini_trusted_folders = env::var_os("GEMINI_CLI_TRUSTED_FOLDERS_PATH")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| gemini_dir.join("trustedFolders.json"));
+        let gemini_system_defaults = env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(gemini_system_defaults_path);
+        let gemini_system_settings = env::var_os("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(gemini_system_settings_path);
+        let gemini_system_policies_dir = gemini_system_policies_dir();
         let allowctl_home = env::var_os("ALLOWCTL_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".allowctl"));
@@ -53,6 +78,11 @@ impl DiscoveryContext {
             claude_dir,
             claude_json,
             codex_home,
+            gemini_dir,
+            gemini_system_defaults,
+            gemini_system_settings,
+            gemini_system_policies_dir,
+            gemini_trusted_folders,
             allowctl_home,
             claude_managed_dir: claude_managed_dir(),
             managed_preferences_dir: managed_preferences_dir(),
@@ -85,6 +115,18 @@ impl DiscoveryContext {
 
     pub fn codex_user_config(&self) -> PathBuf {
         self.codex_home.join("config.toml")
+    }
+
+    pub fn gemini_user_settings(&self) -> PathBuf {
+        self.gemini_dir.join("settings.json")
+    }
+
+    pub fn gemini_policy_file(&self) -> PathBuf {
+        self.gemini_dir.join("allowctl-policy.toml")
+    }
+
+    pub fn gemini_user_policies_dir(&self) -> PathBuf {
+        self.gemini_dir.join("policies")
     }
 
     pub fn source(
@@ -137,6 +179,63 @@ pub fn managed_preferences_dir() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         None
+    }
+}
+
+fn gemini_system_defaults_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("/Library/Application Support/GeminiCli/system-defaults.json")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        PathBuf::from("/etc/gemini-cli/system-defaults.json")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(r"C:\ProgramData\gemini-cli\system-defaults.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        PathBuf::from("/etc/gemini-cli/system-defaults.json")
+    }
+}
+
+fn gemini_system_settings_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("/Library/Application Support/GeminiCli/settings.json")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        PathBuf::from("/etc/gemini-cli/settings.json")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(r"C:\ProgramData\gemini-cli\settings.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        PathBuf::from("/etc/gemini-cli/settings.json")
+    }
+}
+
+fn gemini_system_policies_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("/Library/Application Support/GeminiCli/policies")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        PathBuf::from("/etc/gemini-cli/policies")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(r"C:\ProgramData\gemini-cli\policies")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        PathBuf::from("/etc/gemini-cli/policies")
     }
 }
 

@@ -6,7 +6,7 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 
 - [x] **001 — Workspace scaffold.** Rust workspace with core, adapters, policy, and CLI crates.
 - [x] **002 — Shared model.** Agents, scopes, rules, risk, findings, coverage, plans, checks, reports.
-- [x] **003 — Discovery context.** `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ALLOWCTL_HOME`, project ancestors, managed Claude path.
+- [x] **003 — Discovery context.** `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`, project ancestors, managed Claude path, and Gemini system/managed paths.
 - [x] **004 — Safe filesystem.** Hash, atomic write, private dirs/files, symlink checks, audit append.
 - [x] **005 — State store.** Scans, snapshots, apply receipts, restore receipts, audit log, scan diff.
 
@@ -16,7 +16,8 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 - [x] **007 — Claude risk and precedence.** Rule parsing, sensitive paths, deny shadowing, effective mode, findings.
 - [x] **008 — Codex discovery.** User config, trusted project configs, approval/sandbox/network/writable roots/MCP/trust/plugins.
 - [x] **009 — Codex risk.** Critical sandbox/trust bypasses, shell/write/network/read grants, unknown beta profiles.
-- [x] **010 — Gemini stub.** Reports unimplemented coverage; never mutates.
+- [x] **010 — Gemini discovery and risk.** User/project/system/managed settings, trusted folders, MCP servers, TOML policy rules, rule shadowing, risk classification, residual access.
+- [x] **010b — Gemini planning.** User policy file, `policyPaths`, safe tool core, security flags, approval mode, MCP denial, checks, idempotence, restore.
 - [x] **011 — Scan CLI and output.** Human table, JSON, persisted scans, diff.
 
 ## Mutation and verification
@@ -33,14 +34,13 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 
 ## Quality gates
 
-- [x] **021 — Adapter unit tests.** Rule parsing, risk, deny shadowing, Codex idempotence, MCP disable.
-- [x] **022 — CLI integration tests.** Scan immutability, dry-run, apply/verify/restore, conflict, grant revoke, readonly, untrusted project, JSON redaction, invalid config, traversal, symlink, idempotence, no installed agent, and nested-project precedence.
+- [x] **021 — Adapter unit tests.** Rule parsing, risk, deny shadowing, Codex/Gemini idempotence, MCP disable.
+- [x] **022 — CLI integration tests.** Scan immutability, dry-run, apply/verify/restore, conflict, grant revoke, readonly, untrusted project, JSON redaction, invalid config, traversal, symlink, idempotence, no installed agent, nested-project precedence, and Gemini off/readonly/trust/revoke.
 - [x] **023 — Lint and format.** `cargo fmt`, `cargo clippy --workspace --all-targets`.
 - [x] **024 — Documentation.** README, architecture, threat model, this plan.
 
 ## P1 backlog
 
-- [ ] Gemini CLI adapter with real discovery and policy mapping.
 - [ ] Claude `~/.claude.json` mutation behind explicit opt-in.
 - [ ] First-class `.mcp.json` management.
 - [ ] Managed-policy conflict analysis and override reporting.

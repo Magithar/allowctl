@@ -12,7 +12,7 @@
 ```
 allowctl (CLI)
   ├── allowctl-policy      orchestration: plan, apply, verify, restore
-  ├── allowctl-adapters    Claude Code, Codex, Gemini stub
+  ├── allowctl-adapters    Claude Code, Codex, Gemini CLI
   └── allowctl-core        models, discovery, state, filesystem, errors
 ```
 
@@ -54,7 +54,7 @@ DiscoveryContext → adapters.scan() → AgentScan[] → ScanReport
                                       └── persisted under $ALLOWCTL_HOME/scans
 ```
 
-Discovery resolves `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ALLOWCTL_HOME`, project ancestors, and the managed Claude settings path. Each source is parsed independently. Parse/read failures downgrade coverage and produce warnings; they do not cause a partial scan to be presented as complete.
+Discovery resolves `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`, project ancestors, and each agent's system and managed paths. Each source is parsed independently. Parse/read failures downgrade coverage and produce warnings; they do not cause a partial scan to be presented as complete.
 
 ## Plan flow
 
@@ -154,6 +154,16 @@ managed (100) > project-local (50) > project (40) > user-local (30) > user (20)
 Later sources override earlier scalar settings such as `defaultMode`. Permission rules from all sources remain visible, but a deny rule shadows matching allow/ask rules regardless of scope, mirroring the conservative interpretation of Claude's deny precedence.
 
 Codex user config establishes project trust. A project `.codex/config.toml` is loaded only if that project is trusted in the user config. User and trusted project settings are merged by precedence for effective approval, sandbox, and network values.
+
+Gemini CLI policy is layered by tier:
+
+```
+admin policy (60_000) > user policy and settings-derived rules (40_000)
+```
+
+Workspace policy is disabled upstream and is not loaded. Policy rules are ordered by effective priority and can carry `commandPrefix`, `commandRegex`, `mcpName`, and a deny/ask/allow decision. Conditional qualifiers (`argsPattern`, `commandRegex`, `modes`, `interactive`, `toolAnnotations`, `subagent`) are not modeled; a conditional allow is treated as broad, and conditional deny/ask rules are not used to prove access removed. A workspace `settings.json` is loaded only when the folder is trusted; folder trust checking defaults to enabled, the current folder is trusted only when a matching entry says so, and the longest matching entry in `trustedFolders.json` wins. Apply enables folder trust checking but never edits trusted folder records; they are reported as residual.
+
+Gemini user and project settings are read for effective tool core, approval mode, boolean security flags, and MCP server definitions. Project grants and user policy rules are shadowed when a higher-precedence rule covers the same tool or MCP server. allowctl writes one user policy file (`~/.gemini/allowctl-policy.toml`) at priority 999 and appends its absolute path to `policyPaths`; Gemini rejects workspace policy files, so user policy is the global enforcement point.
 
 ## Integrity and safety invariants
 

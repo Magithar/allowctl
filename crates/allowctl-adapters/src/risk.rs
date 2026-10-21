@@ -50,25 +50,52 @@ pub fn classify_rule(raw: &str) -> RiskAssessment {
         return RiskAssessment::new(RiskLevel::High, RiskCategory::McpServer, reason);
     }
 
+    if tool.starts_with("read_mcp") || tool.starts_with("list_mcp") {
+        return RiskAssessment::new(
+            RiskLevel::High,
+            RiskCategory::McpServer,
+            "MCP resource access is configured outside allowctl's tool policy",
+        );
+    }
+
     match tool.as_str() {
-        "bash" | "shell" | "exec" | "execute" | "terminal" => classify_shell(specifier),
-        "write" | "edit" | "multiedit" | "notebookedit" | "strreplace" | "apply_patch" => {
-            classify_write(specifier)
+        "bash" | "shell" | "exec" | "execute" | "terminal" | "shelltool" | "run_shell_command" => {
+            classify_shell(specifier)
         }
-        "read" | "view" | "open" | "ls" | "list" => classify_read(specifier),
-        "glob" | "grep" | "search" | "todowrite" | "todoread" | "think" => RiskAssessment::new(
+        "write" | "edit" | "multiedit" | "notebookedit" | "strreplace" | "apply_patch"
+        | "write_file" | "replace" | "edittool" | "writefiletool" | "save_memory"
+        | "memorytool" => classify_write(specifier),
+        "read" | "view" | "open" | "ls" | "list" | "read_file" | "read_many_files"
+        | "list_directory" | "readfiletool" => classify_read(specifier),
+        "glob"
+        | "grep"
+        | "search"
+        | "todowrite"
+        | "todoread"
+        | "think"
+        | "globtool"
+        | "grep_search"
+        | "search_file_content"
+        | "searchtexttool"
+        | "write_todos"
+        | "ask_user"
+        | "enter_plan_mode"
+        | "exit_plan_mode"
+        | "get_internal_docs"
+        | "update_topic" => RiskAssessment::new(
             RiskLevel::Low,
             RiskCategory::FileRead,
             "read-only tool access",
         ),
-        "webfetch" | "websearch" | "web_search" | "browser" | "fetch" => {
-            classify_network(specifier)
+        "webfetch" | "websearch" | "web_search" | "browser" | "fetch" | "web_fetch"
+        | "google_web_search" | "webfetchtool" | "googlesearchtool" => classify_network(specifier),
+        "task" | "agent" | "dispatch" | "delegate" | "invoke_agent" | "complete_task" => {
+            RiskAssessment::new(
+                RiskLevel::High,
+                RiskCategory::AgentDelegation,
+                "agent delegation can acquire additional tool access",
+            )
         }
-        "task" | "agent" | "dispatch" | "delegate" => RiskAssessment::new(
-            RiskLevel::High,
-            RiskCategory::AgentDelegation,
-            "agent delegation can acquire additional tool access",
-        ),
         "skill" => RiskAssessment::new(
             RiskLevel::Medium,
             RiskCategory::Other,
@@ -259,6 +286,10 @@ pub fn is_sensitive_path(value: &str) -> bool {
         "/.claude.json",
         ".claude/settings",
         "/.codex/auth.json",
+        "/.gemini/",
+        ".gemini/",
+        "oauth_creds",
+        "trustedfolders",
         ".env",
         "credentials",
         "secrets",
@@ -346,27 +377,47 @@ pub fn classify_trust_level(value: &str) -> RiskAssessment {
 pub fn is_shell_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "bash" | "shell" | "exec" | "execute" | "terminal"
+        "bash" | "shell" | "exec" | "execute" | "terminal" | "shelltool" | "run_shell_command"
     )
 }
 
 pub fn is_write_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "write" | "edit" | "multiedit" | "notebookedit" | "strreplace" | "apply_patch"
+        "write"
+            | "edit"
+            | "multiedit"
+            | "notebookedit"
+            | "strreplace"
+            | "apply_patch"
+            | "write_file"
+            | "replace"
+            | "edittool"
+            | "writefiletool"
+            | "save_memory"
+            | "memorytool"
     )
 }
 
 pub fn is_network_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "webfetch" | "websearch" | "web_search" | "browser" | "fetch"
+        "webfetch"
+            | "websearch"
+            | "web_search"
+            | "browser"
+            | "fetch"
+            | "web_fetch"
+            | "google_web_search"
+            | "webfetchtool"
+            | "googlesearchtool"
     )
 }
 
 pub fn is_read_tool(tool: &str) -> bool {
+    let tool = tool.to_ascii_lowercase();
     matches!(
-        tool.to_ascii_lowercase().as_str(),
+        tool.as_str(),
         "read"
             | "view"
             | "open"
@@ -378,13 +429,34 @@ pub fn is_read_tool(tool: &str) -> bool {
             | "todowrite"
             | "todoread"
             | "think"
+            | "read_file"
+            | "read_many_files"
+            | "list_directory"
+            | "globtool"
+            | "grep_search"
+            | "search_file_content"
+            | "searchtexttool"
+            | "write_todos"
+            | "ask_user"
+            | "enter_plan_mode"
+            | "exit_plan_mode"
+            | "get_internal_docs"
+            | "update_topic"
+            | "readfiletool"
     )
+}
+
+pub fn is_mcp_tool(tool: &str) -> bool {
+    let tool = tool.to_ascii_lowercase();
+    matches!(tool.as_str(), "mcp" | "mcp_server" | "mcp_tool")
+        || tool.starts_with("mcp__")
+        || tool.starts_with("mcp_")
 }
 
 pub fn is_delegation_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "task" | "agent" | "dispatch" | "delegate"
+        "task" | "agent" | "dispatch" | "delegate" | "invoke_agent" | "complete_task"
     )
 }
 
@@ -404,6 +476,15 @@ mod tests {
         let mcp = parse_rule("mcp__github__create_issue");
         assert_eq!(mcp.tool, "mcp");
         assert_eq!(mcp.specifier.as_deref(), Some("mcp__github__create_issue"));
+    }
+
+    #[test]
+    fn classifies_mcp_tool_names() {
+        assert!(is_mcp_tool("mcp"));
+        assert!(is_mcp_tool("mcp_server"));
+        assert!(is_mcp_tool("mcp__github__create_issue"));
+        assert!(is_mcp_tool("mcp_github_create_issue"));
+        assert!(!is_mcp_tool("read_mcp_resource"));
     }
 
     #[test]

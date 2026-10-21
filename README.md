@@ -1,12 +1,12 @@
 # allowctl
 
-`allowctl` discovers the persistent permissions granted to local AI coding agents, reports their risk, and safely restricts them. It is built for the common case where a developer has accumulated broad "always allow" rules for Claude Code or OpenAI Codex and cannot easily see or revoke them.
+`allowctl` discovers the persistent permissions granted to local AI coding agents, reports their risk, and safely restricts them. It is built for the common case where a developer has accumulated broad "always allow" rules for Claude Code, OpenAI Codex, or Gemini CLI and cannot easily see or revoke them.
 
-The first release supports **Claude Code** and **OpenAI Codex**. Gemini CLI is an explicit, non-mutating stub.
+The first release supports **Claude Code**, **OpenAI Codex**, and **Gemini CLI**.
 
 ## What it does
 
-- Scans user, project, and project-local configuration without changing it.
+- Scans user, project, project-local, system, and managed configuration without changing it.
 - Classifies shell execution, file writes, network egress, credential reads, MCP servers, trust bypasses, and related grants.
 - Labels access it cannot control: OAuth credentials, live sessions, hooks, plugins, runtime flags, and the dynamic tool surface of MCP servers.
 - Produces a dry-run plan before any edit.
@@ -56,7 +56,7 @@ allowctl off --all --yes
 | --- | --- |
 | `scan [--all] [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
 | `status [--json]` | Summarized table and highest-risk grants. |
-| `off` | Deny shell, writes, delegation, MCP, network, and trusted-project access. |
+| `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
 | `readonly` | Preserve reads and network, deny shell, writes, delegation, MCP, and sandbox escalation. |
 | `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
@@ -68,7 +68,7 @@ allowctl off --all --yes
 ### Targeting
 
 - `--all` applies the profile to every installed supported agent.
-- `--agent claude|codex` applies it to one agent.
+- `--agent claude|codex|gemini` applies it to one agent.
 - `--grant <id>` (repeatable) revokes only those grant IDs and does not enforce a profile.
 
 When a grant target is used, `verify` checks only the selected grants and does not report unrelated permissions as violations.
@@ -80,15 +80,22 @@ When a grant target is used, `verify` checks only the selected grants and does n
 | Shell execution | denied | denied |
 | File writes / edits | denied | denied |
 | Agent delegation | denied | denied |
-| MCP servers | disabled | disabled |
+| MCP tool access | denied | denied |
 | Network tools | denied | preserved |
 | Additional read roots | removed | preserved |
 | Codex approval policy | `on-request` | `on-request` |
 | Codex sandbox | `read-only` | `read-only` |
 | Codex writable roots | removed | removed |
 | Codex project trust | revoked | preserved |
+| Gemini approval mode | `default` | `default` |
+| Gemini YOLO / always-allow | disabled | disabled |
+| Gemini user policy | shell, writes, delegation, network, MCP denied | shell, writes, delegation, MCP denied |
+| Gemini folder trust checking | enabled | enabled |
+| Gemini trusted folders | reported, not edited | reported, not edited |
 
 Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but not rewritten in this release.
+
+Gemini CLI is restricted through a user-level settings file and an allowctl-managed policy file (`~/.gemini/allowctl-policy.toml`, added to `policyPaths`). The policy is global to every Gemini project: it denies shell, writes, delegation, and all MCP servers, and it denies network tools for `off` but not `readonly`. This is required because Gemini disables workspace policy files; dangerous project `settings.json` grants are read-only and are shadowed by the user policy. The `allowctl-policy.toml` file is created if `~/.gemini` exists, and `settings.json` is created if missing. Folder trust checking is enabled; `trustedFolders.json` is read but never edited, so a trusted folder remains residual access.
 
 ## Exit codes
 
@@ -98,7 +105,7 @@ Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMod
 | `1` | Operational error: I/O, parse failure, conflict, unsafe path, missing state. |
 | `2` | Verification failure, or refused non-interactive mutation without `--yes`. |
 
-`verify` exits `2` for failed checks **and** for residual access outside allowctl's control, including hooks, plugins, and Codex execution-policy rules, which can act outside the applied policy. `off` and `readonly` exit `0` when all controllable checks pass, even if residual access is reported; the output says `INCOMPLETE` in that case.
+`verify` exits `2` for failed checks **and** for residual access outside allowctl's control, including hooks, plugins, extensions, trusted Gemini folders, managed policy, and Codex execution-policy rules, which can act outside the applied policy. `off` and `readonly` exit `0` when all controllable checks pass, even if residual access is reported; the output says `INCOMPLETE` in that case.
 
 ## State and safety
 
@@ -122,6 +129,16 @@ Claude Code:
 - `~/.claude.json` project `allowedTools`/`mcpServers` (read-only)
 - project `.mcp.json`
 
+Gemini CLI:
+
+- `$GEMINI_CLI_HOME` or `$HOME`, with configuration under `.gemini/` (`~/.gemini`)
+- `~/.gemini/settings.json` (editable user settings)
+- `.gemini/settings.json` in the working directory, only when the folder is trusted; read-only
+- `~/.gemini/trustedFolders.json` (`GEMINI_CLI_TRUSTED_FOLDERS_PATH`), including `//` comments
+- `~/.gemini/policies/*.toml`, `policyPaths`, and `adminPolicyPaths`; read-only except `~/.gemini/allowctl-policy.toml`
+- system defaults and system settings at `/etc/gemini-cli/` on Linux, `/Library/Application Support/GeminiCli/` on macOS, or `%ProgramData%\gemini-cli\` on Windows, with `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` and `GEMINI_CLI_SYSTEM_SETTINGS_PATH` overrides; read-only
+- MCP servers, custom tool commands, extensions, hooks, commands, and skills as modeled or residual access
+
 Codex:
 
 - `$CODEX_HOME` or `~/.codex/config.toml`
@@ -136,11 +153,13 @@ See [docs/architecture.md](docs/architecture.md) and [docs/threat-model.md](docs
 
 ## Limitations
 
-- Only existing configuration files are edited. If an installed agent has no usable config file, the policy cannot be enforced and verification fails rather than claiming success.
+- Claude Code and Gemini user settings files are created only when the agent's configuration directory already exists. Codex requires an existing writable config. If an installed agent has no usable config location, the policy cannot be enforced and verification fails rather than claiming success.
 - Enterprise managed policy may override local changes; it is reported as residual, not silently overwritten.
-- Hooks, plugins, OAuth credentials, sessions, and launch flags remain outside allowctl's control.
+- Hooks, plugins, extensions, OAuth credentials, sessions, trusted folders, and launch flags remain outside allowctl's control.
 - The Codex adapter models the stable approval/sandbox/MCP/trust settings. Beta permission profiles and per-profile config files are reported as unknown.
-- The Gemini CLI adapter is not implemented.
+- The Gemini adapter models user/project settings, trusted folders, MCP servers, and TOML policy rules. Workspace policy files are not loaded by Gemini itself; admin policy, extensions, hooks, custom tools, and a trusted folder remain residual.
+- Conditional Gemini policy rules (`argsPattern`, `commandRegex`, `modes`, `interactive`, `toolAnnotations`, `subagent`) are reported as warnings and are not used to prove that access was removed.
+- Gemini CLI has been superseded upstream by Antigravity CLI; this adapter targets Gemini CLI configuration only.
 
 ## License
 
