@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,8 @@ pub enum Scope {
     Project,
     UserLocal,
     User,
+    System,
+    Profile,
     Unknown,
 }
 
@@ -90,6 +92,9 @@ impl Scope {
             Scope::Project => 40,
             Scope::UserLocal => 30,
             Scope::User => 20,
+            Scope::System => 10,
+            // Only active when selected at launch (`codex --profile`).
+            Scope::Profile => 5,
             Scope::Unknown => 0,
         }
     }
@@ -101,6 +106,8 @@ impl Scope {
             Scope::Project => "project",
             Scope::UserLocal => "user-local",
             Scope::User => "user",
+            Scope::System => "system",
+            Scope::Profile => "profile",
             Scope::Unknown => "unknown",
         }
     }
@@ -272,8 +279,15 @@ pub struct PermissionRule {
     pub effect: Effect,
     pub pool: String,
     pub tool: String,
+    /// Exact rule text. Kept in memory for planning and never serialized: it can
+    /// contain credentials. Use `display` and `id` for anything user-visible.
+    #[serde(skip)]
     pub specifier: Option<String>,
+    #[serde(skip)]
     pub raw: String,
+    /// Redacted summary safe to print and persist.
+    #[serde(default)]
+    pub display: String,
     pub source_path: PathBuf,
     pub scope: Scope,
     pub precedence: u16,
@@ -308,6 +322,7 @@ impl PermissionRule {
             scope.as_str(),
             &raw,
         ]);
+        let display = crate::redact::rule_display(&tool, specifier.as_deref());
         Self {
             id,
             agent,
@@ -316,6 +331,7 @@ impl PermissionRule {
             tool,
             specifier,
             raw,
+            display,
             source_path,
             scope,
             precedence: scope.precedence(),
@@ -411,6 +427,10 @@ pub struct UnknownAccess {
     pub source: Option<PathBuf>,
     pub reason: String,
     pub severity: RiskLevel,
+    /// The surface can act outside the restrictions allowctl writes (hooks, plugins,
+    /// unmodeled permission profiles), so verification reports it as residual access.
+    #[serde(default)]
+    pub bypasses_policy: bool,
 }
 
 impl UnknownAccess {
@@ -425,7 +445,13 @@ impl UnknownAccess {
             source,
             reason: reason.into(),
             severity,
+            bypasses_policy: false,
         }
+    }
+
+    pub fn bypassing_policy(mut self) -> Self {
+        self.bypasses_policy = true;
+        self
     }
 }
 
@@ -602,6 +628,27 @@ pub struct FileAction {
     pub summary: Vec<String>,
 }
 
+/// A configuration value a check looks for, stored as a digest so receipts never
+/// hold raw rule text; `label` is the redacted summary shown to users.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Needle {
+    pub sha256: String,
+    pub label: String,
+}
+
+impl Needle {
+    pub fn new(raw: &str, label: impl Into<String>) -> Self {
+        Self {
+            sha256: crate::fsutil::sha256_hex(raw.as_bytes()),
+            label: label.into(),
+        }
+    }
+
+    pub fn matches(&self, candidate: &str) -> bool {
+        crate::fsutil::sha256_hex(candidate.as_bytes()) == self.sha256
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Check {
@@ -613,12 +660,12 @@ pub enum Check {
     JsonArrayExcludes {
         path: PathBuf,
         pointer: String,
-        needle: String,
+        needle: Needle,
     },
     JsonArrayContains {
         path: PathBuf,
         pointer: String,
-        needle: String,
+        needle: Needle,
     },
     TomlValueEquals {
         path: PathBuf,
@@ -633,11 +680,22 @@ pub enum Check {
     TomlArrayExcludes {
         path: PathBuf,
         segments: Vec<String>,
-        needle: String,
+        needle: Needle,
     },
 }
 
 impl Check {
+    pub fn path(&self) -> &Path {
+        match self {
+            Check::JsonValueEquals { path, .. }
+            | Check::JsonArrayExcludes { path, .. }
+            | Check::JsonArrayContains { path, .. }
+            | Check::TomlValueEquals { path, .. }
+            | Check::TomlPathEquals { path, .. }
+            | Check::TomlArrayExcludes { path, .. } => path,
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Check::JsonValueEquals {
@@ -649,12 +707,12 @@ impl Check {
                 path,
                 pointer,
                 needle,
-            } => format!("{} {pointer} excludes {needle:?}", path.display()),
+            } => format!("{} {pointer} excludes {}", path.display(), needle.label),
             Check::JsonArrayContains {
                 path,
                 pointer,
                 needle,
-            } => format!("{} {pointer} contains {needle:?}", path.display()),
+            } => format!("{} {pointer} contains {}", path.display(), needle.label),
             Check::TomlValueEquals {
                 path,
                 key,
@@ -664,18 +722,31 @@ impl Check {
                 path,
                 segments,
                 expected,
-            } => format!("{} {} == {expected}", path.display(), segments.join(".")),
+            } => format!(
+                "{} {} == {expected}",
+                path.display(),
+                redacted_segments(segments)
+            ),
             Check::TomlArrayExcludes {
                 path,
                 segments,
                 needle,
             } => format!(
-                "{} {} excludes {needle:?}",
+                "{} {} excludes {}",
                 path.display(),
-                segments.join(".")
+                redacted_segments(segments),
+                needle.label
             ),
         }
     }
+}
+
+fn redacted_segments(segments: &[String]) -> String {
+    segments
+        .iter()
+        .map(|segment| crate::redact::text(segment))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 #[derive(Debug, Clone)]
@@ -687,6 +758,7 @@ pub struct EditPlan {
     pub warnings: Vec<String>,
     pub skipped: Vec<SkippedAccess>,
     pub grant_ids: Option<Vec<String>>,
+    pub target_agents: Option<Vec<AgentId>>,
     pub already_compliant: bool,
 }
 
@@ -700,6 +772,7 @@ impl EditPlan {
             warnings: Vec::new(),
             skipped: Vec::new(),
             grant_ids: None,
+            target_agents: None,
             already_compliant: true,
         }
     }
@@ -752,7 +825,7 @@ pub struct ScanDiff {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskChange {
     pub id: String,
-    pub raw: String,
+    pub display: String,
     pub before: RiskLevel,
     pub after: RiskLevel,
 }

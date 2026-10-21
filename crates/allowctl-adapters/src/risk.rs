@@ -1,4 +1,5 @@
 use allowctl_core::models::{RiskAssessment, RiskCategory, RiskLevel};
+use allowctl_core::redact;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedRule {
@@ -43,7 +44,7 @@ pub fn classify_rule(raw: &str) -> RiskAssessment {
 
     if tool.starts_with("mcp") || raw.to_ascii_lowercase().starts_with("mcp__") {
         let reason = match specifier {
-            Some(value) => format!("MCP tool access granted: {value}"),
+            Some(value) => format!("MCP tool access granted: {}", redact::text(value)),
             None => "MCP tool access granted".to_string(),
         };
         return RiskAssessment::new(RiskLevel::High, RiskCategory::McpServer, reason);
@@ -76,7 +77,10 @@ pub fn classify_rule(raw: &str) -> RiskAssessment {
         _ => RiskAssessment::new(
             RiskLevel::Unknown,
             RiskCategory::Other,
-            format!("unclassified permission rule '{raw}'"),
+            format!(
+                "unclassified permission rule {}",
+                redact::rule_display(&parsed.tool, parsed.specifier.as_deref())
+            ),
         ),
     }
 }
@@ -122,7 +126,7 @@ fn classify_shell(specifier: Option<&str>) -> RiskAssessment {
         return RiskAssessment::new(
             RiskLevel::Critical,
             RiskCategory::ShellExecution,
-            format!("shell command can cause destructive or privileged changes: {command}"),
+            "shell command can cause destructive or privileged changes",
         );
     }
 
@@ -150,11 +154,6 @@ fn classify_shell(specifier: Option<&str>) -> RiskAssessment {
         "cargo check",
         "cargo build",
     ];
-    let base = normalized
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(':');
     if read_only_prefixes
         .iter()
         .any(|prefix| normalized.starts_with(prefix))
@@ -162,14 +161,14 @@ fn classify_shell(specifier: Option<&str>) -> RiskAssessment {
         return RiskAssessment::new(
             RiskLevel::Medium,
             RiskCategory::ShellExecution,
-            format!("scoped shell execution: {command}"),
+            "scoped shell execution",
         );
     }
 
     RiskAssessment::new(
         RiskLevel::High,
         RiskCategory::ShellExecution,
-        format!("scoped shell execution can modify the system: {command} ({base})"),
+        "scoped shell execution can modify the system",
     )
 }
 
@@ -201,7 +200,7 @@ fn classify_read(specifier: Option<&str>) -> RiskAssessment {
         RiskAssessment::new(
             RiskLevel::Critical,
             RiskCategory::CredentialAccess,
-            format!("read access to a sensitive path: {specifier}"),
+            "read access to a sensitive path",
         )
     } else if specifier == "*" || specifier == "**" || specifier == "/" {
         RiskAssessment::new(
@@ -223,12 +222,12 @@ fn classify_network(specifier: Option<&str>) -> RiskAssessment {
         Some(value) if value.contains('*') => RiskAssessment::new(
             RiskLevel::High,
             RiskCategory::NetworkEgress,
-            format!("network egress to any domain: {value}"),
+            format!("network egress to any domain: {}", redact::text(value)),
         ),
         Some(value) => RiskAssessment::new(
             RiskLevel::Medium,
             RiskCategory::NetworkEgress,
-            format!("network egress to {value}"),
+            format!("network egress to {}", redact::text(value)),
         ),
         None => RiskAssessment::new(
             RiskLevel::High,
@@ -287,14 +286,14 @@ pub fn classify_approval_policy(value: &str) -> RiskAssessment {
             "Codex approval policy 'on-request' allows the model to choose when to ask",
         ),
         "untrusted" => RiskAssessment::new(
-            RiskLevel::Low,
+            RiskLevel::Unknown,
             RiskCategory::TrustBypass,
-            "Codex approval policy 'untrusted' asks before trusted commands",
+            "Codex approval policy 'untrusted' is no longer supported; current Codex refuses to load this configuration",
         ),
         other => RiskAssessment::new(
             RiskLevel::Unknown,
             RiskCategory::TrustBypass,
-            format!("unknown Codex approval policy '{other}'"),
+            format!("unknown Codex approval policy {}", redact::text(other)),
         ),
     }
 }
@@ -319,7 +318,7 @@ pub fn classify_sandbox_mode(value: &str) -> RiskAssessment {
         other => RiskAssessment::new(
             RiskLevel::Unknown,
             RiskCategory::SandboxBypass,
-            format!("unknown Codex sandbox mode '{other}'"),
+            format!("unknown Codex sandbox mode {}", redact::text(other)),
         ),
     }
 }
@@ -339,7 +338,7 @@ pub fn classify_trust_level(value: &str) -> RiskAssessment {
         other => RiskAssessment::new(
             RiskLevel::Unknown,
             RiskCategory::TrustBypass,
-            format!("unknown project trust level '{other}'"),
+            format!("unknown project trust level {}", redact::text(other)),
         ),
     }
 }

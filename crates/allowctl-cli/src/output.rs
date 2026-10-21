@@ -63,14 +63,14 @@ pub fn print_scan_human(report: &ScanReport) {
                 .level
                 .rank()
                 .cmp(&a.risk.level.rank())
-                .then_with(|| a.raw.cmp(&b.raw))
+                .then_with(|| a.display.cmp(&b.display))
         });
         for rule in sorted.iter().take(MAX_GRANTS) {
             println!(
                 "    {:<8} {:<5} {} [{}] {} ({})",
                 rule.risk.level.label(),
                 rule.effect.as_str(),
-                safe(&rule.raw),
+                safe(&rule.display),
                 rule.risk.category.label(),
                 safe(&rule.source_path.display().to_string()),
                 rule.scope
@@ -165,7 +165,7 @@ pub fn print_status_human(report: &ScanReport) {
             .level
             .rank()
             .cmp(&a.risk.level.rank())
-            .then_with(|| a.raw.cmp(&b.raw))
+            .then_with(|| a.display.cmp(&b.display))
     });
     if !grants.is_empty() {
         println!("\nHighest-risk grants:");
@@ -173,7 +173,7 @@ pub fn print_status_human(report: &ScanReport) {
             println!(
                 "  {:<8} {} [{}] {}",
                 rule.risk.level.label(),
-                safe(&rule.raw),
+                safe(&rule.display),
                 rule.risk.category.label(),
                 safe(&rule.source_path.display().to_string())
             );
@@ -370,7 +370,7 @@ pub fn print_diff_human(diff: &ScanDiff) {
         println!(
             "  + {:<8} {} [{}] {}",
             rule.risk.level.label(),
-            safe(&rule.raw),
+            safe(&rule.display),
             rule.risk.category.label(),
             safe(&rule.source_path.display().to_string())
         );
@@ -379,7 +379,7 @@ pub fn print_diff_human(diff: &ScanDiff) {
         println!(
             "  - {:<8} {} [{}] {}",
             rule.risk.level.label(),
-            safe(&rule.raw),
+            safe(&rule.display),
             rule.risk.category.label(),
             safe(&rule.source_path.display().to_string())
         );
@@ -387,7 +387,7 @@ pub fn print_diff_human(diff: &ScanDiff) {
     for change in &diff.changed_risk {
         println!(
             "  ~ {} {} -> {}",
-            safe(&change.raw),
+            safe(&change.display),
             change.before.label(),
             change.after.label()
         );

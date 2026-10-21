@@ -32,10 +32,10 @@
 | Path traversal via `--snapshot` | Snapshot ids and stored filenames must be single components; manifests must match the requested id. |
 | Symlink attack during edit/restore | Symlinked targets are refused; writes replace rather than follow links. |
 | Snapshot tampering | Snapshot file hashes are verified before restore. |
-| Secret leakage in terminal output | MCP env values are never printed; control characters are sanitized; JSON is structured. |
+| Secret leakage in output and state | Rule text is held in memory only; output, JSON, scans, receipts, and the audit log carry redacted summaries, ids, and digests. Parser errors omit source lines. MCP env values are never printed; control characters are sanitized. |
 | Secret leakage in snapshots | Snapshots are stored `0600` in `0700` directories and documented as secret-bearing. |
 | Unbounded terminal output | Human output is capped; full data is available via `--json`. |
-| False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. |
+| False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. Managed policy (server cache, MDM, files, requirements), hooks, plugins, launch profiles, and other authority allowctl cannot read or edit block a PASS. |
 | Hostile config strings (ANSI escapes) | Human output sanitizes control characters except tab. |
 | Invalid JSON/TOML | Parse failure downgrades coverage or aborts mutation; files are never rewritten from a failed parse. |
 | Two adapters editing one file | Merge rejects duplicate target paths. |
@@ -44,7 +44,7 @@
 
 ## Residual risks
 
-1. **Same-user attacker.** A process with the user's privileges can modify state, configs, or snapshots. Hashes detect accidental and simple tampering but are not a signature.
+1. **Same-user attacker.** A process with the user's privileges can modify state, configs, or snapshots. Hashes detect accidental and simple tampering but are not a signature. This includes an AI agent that still has shell or write access: it could edit the configuration directly or run `allowctl restore`. allowctl cannot distinguish an agent from a human under the same OS account, and does not treat `--yes`, process names, or environment variables as proof of either. Denying an agent's shell tool blocks that path only; other tools, running processes, hooks, plugins, and integrations may still act. A future agent integration may let agents reduce permissions, but restoring them should require independent human authorization; that is a goal, not a current guarantee.
 2. **TOCTOU.** Path checks and rename are not atomic against an attacker who can write the target directory. Atomic rename limits the impact to replacing a link, not following it.
 3. **Secrets in snapshots.** The exact prior configuration is required for exact restore; it may contain tokens. Protection is filesystem permissions, not encryption.
 4. **Uncontrollable access.** OAuth credentials, live sessions, hooks, plugins, runtime flags, and MCP tool surfaces remain. These are reported, not revoked.

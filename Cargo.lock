@@ -47,6 +47,7 @@ dependencies = [
  "allowctl-core",
  "chrono",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 

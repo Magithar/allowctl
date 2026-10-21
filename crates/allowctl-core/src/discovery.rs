@@ -14,7 +14,16 @@ pub struct DiscoveryContext {
     pub claude_json: PathBuf,
     pub codex_home: PathBuf,
     pub allowctl_home: PathBuf,
-    pub managed_claude_settings: Option<PathBuf>,
+    /// System directory holding `managed-settings.json`, `managed-settings.d/`,
+    /// and `managed-mcp.json`.
+    pub claude_managed_dir: Option<PathBuf>,
+    /// macOS managed-preferences directory where MDM profiles land.
+    pub managed_preferences_dir: Option<PathBuf>,
+    /// Directory holding Codex system `config.toml`, `managed_config.toml`, and
+    /// `requirements.toml`.
+    pub codex_system_dir: Option<PathBuf>,
+    /// Login name, for per-user managed-preference profiles.
+    pub user_name: Option<String>,
 }
 
 impl DiscoveryContext {
@@ -45,7 +54,10 @@ impl DiscoveryContext {
             claude_json,
             codex_home,
             allowctl_home,
-            managed_claude_settings: managed_claude_settings(),
+            claude_managed_dir: claude_managed_dir(),
+            managed_preferences_dir: managed_preferences_dir(),
+            codex_system_dir: codex_system_dir(),
+            user_name: env::var("USER").ok().filter(|name| !name.is_empty()),
         })
     }
 
@@ -69,10 +81,6 @@ impl DiscoveryContext {
 
     pub fn claude_user_settings(&self) -> PathBuf {
         self.claude_dir.join("settings.json")
-    }
-
-    pub fn claude_user_local_settings(&self) -> PathBuf {
-        self.claude_dir.join("settings.local.json")
     }
 
     pub fn codex_user_config(&self) -> PathBuf {
@@ -100,29 +108,60 @@ pub fn home_dir() -> Result<PathBuf> {
         .ok_or_else(|| Error::state("cannot determine home directory (HOME is not set)"))
 }
 
-pub fn managed_claude_settings() -> Option<PathBuf> {
+pub fn claude_managed_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Some(PathBuf::from(
-            "/Library/Application Support/ClaudeCode/managed-settings.json",
-        ))
+        Some(PathBuf::from("/Library/Application Support/ClaudeCode"))
     }
     #[cfg(target_os = "linux")]
     {
-        Some(PathBuf::from("/etc/claude-code/managed-settings.json"))
+        Some(PathBuf::from("/etc/claude-code"))
     }
     #[cfg(target_os = "windows")]
     {
-        env::var_os("ProgramData").map(|path| {
-            PathBuf::from(path)
-                .join("ClaudeCode")
-                .join("managed-settings.json")
-        })
+        env::var_os("ProgramFiles")
+            .map(|path| PathBuf::from(path).join("ClaudeCode"))
+            .or_else(|| Some(PathBuf::from(r"C:\Program Files\ClaudeCode")))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         None
     }
+}
+
+pub fn managed_preferences_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from("/Library/Managed Preferences"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+pub fn codex_system_dir() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        Some(PathBuf::from("/etc/codex"))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Managed-preference profiles for `domain`, machine-wide and per user.
+pub fn managed_preference_profiles(ctx: &DiscoveryContext, domain: &str) -> Vec<PathBuf> {
+    let Some(dir) = &ctx.managed_preferences_dir else {
+        return Vec::new();
+    };
+    let file = format!("{domain}.plist");
+    let mut paths = vec![dir.join(&file)];
+    if let Some(user) = &ctx.user_name {
+        paths.push(dir.join(user).join(&file));
+    }
+    paths.into_iter().filter(|path| path.exists()).collect()
 }
 
 pub fn inspect_source(
@@ -183,6 +222,18 @@ pub fn push_unique_source(sources: &mut Vec<ConfigSource>, source: ConfigSource)
         return;
     }
     sources.push(source);
+}
+
+/// Nearest ancestor of `start` (inclusive) that is the root of a git checkout:
+/// a `.git` directory containing `HEAD`, or a `.git` file (worktree or submodule).
+pub fn git_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| {
+            let marker = dir.join(".git");
+            marker.is_file() || marker.join("HEAD").is_file()
+        })
+        .map(Path::to_path_buf)
 }
 
 pub fn is_within(path: &Path, parent: &Path) -> bool {

@@ -134,7 +134,7 @@ fn grant_id(scan: &Value, raw: &str) -> String {
         .expect("agents")
         .iter()
         .flat_map(|agent| agent["permissions"].as_array().expect("permissions"))
-        .find(|rule| rule["raw"] == raw && rule["effective"] == true)
+        .find(|rule| rule["display"] == raw && rule["effective"] == true)
         .and_then(|rule| rule["id"].as_str())
         .unwrap_or_else(|| panic!("grant {raw} not found"))
         .to_string()
@@ -168,12 +168,12 @@ fn scan_discovers_agents_without_mutating_or_leaking_secrets() {
         .as_array()
         .expect("claude permissions")
         .iter()
-        .any(|rule| rule["raw"] == "Bash(ls:*)"));
+        .any(|rule| rule["display"] == "Bash(ls:*)"));
     assert!(codex["permissions"]
         .as_array()
         .expect("codex permissions")
         .iter()
-        .any(|rule| rule["tool"] == "mcp_server" && rule["raw"] == "demo"));
+        .any(|rule| rule["tool"] == "mcp_server" && rule["display"] == "mcp_server(demo)"));
 
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_before);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_before);
@@ -207,7 +207,9 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
 
     let output = fixture.run_ok(&["off", "--all", "--yes"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("PASS"));
+    // The enabled plugin can act outside the permission arrays.
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(!stdout.contains("PASS"));
 
     let claude: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -227,7 +229,8 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     assert!(deny.iter().any(|rule| rule == "WebFetch"));
 
     let codex = fs::read_to_string(fixture.codex_config()).unwrap();
-    assert!(codex.contains("approval_policy = \"untrusted\""));
+    assert!(codex.contains("approval_policy = \"on-request\""));
+    assert!(!codex.contains("approval_policy = \"untrusted\""));
     assert!(codex.contains("sandbox_mode = \"read-only\""));
     assert!(codex.contains("network_access = false"));
     assert!(!codex.contains("writable_roots"));
@@ -277,9 +280,10 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     );
 
     let verify = fixture.run(&["verify"]);
-    assert_eq!(verify.status.code(), Some(0));
+    assert_eq!(verify.status.code(), Some(2));
     let verify_stdout = String::from_utf8_lossy(&verify.stdout);
-    assert!(verify_stdout.contains("PASS"));
+    assert!(verify_stdout.contains("INCOMPLETE"));
+    assert!(verify_stdout.contains("plugin"));
 
     let restore = fixture.run_ok(&["restore", "--yes"]);
     let restore_stdout = String::from_utf8_lossy(&restore.stdout);
@@ -418,9 +422,12 @@ fn symlinked_settings_are_not_modified() {
     fixture.write_codex(&codex_demo(&fixture.project));
     let target_before = fs::read(&target).unwrap();
 
-    let output = fixture.run_ok(&["off", "--all", "--yes"]);
+    // Nothing could be written for Claude Code, so the policy is not in effect.
+    let output = fixture.run(&["off", "--all", "--yes"]);
+    assert_eq!(output.status.code(), Some(2));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("FAIL"));
+    assert!(stdout.contains("symbolic link"));
     assert_eq!(fs::read(&target).unwrap(), target_before);
     assert!(fs::symlink_metadata(&link)
         .unwrap()
@@ -523,7 +530,7 @@ fn diff_reports_permission_changes_between_scans() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|rule| rule["raw"] == "Write(src/**)"));
+        .any(|rule| rule["display"] == "Write(src/**)"));
 }
 
 #[test]
@@ -552,11 +559,11 @@ fn reapplying_the_same_profile_is_idempotent() {
     let output = fixture.run_ok(&["off", "--all", "--yes"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Already compliant"));
-    assert!(stdout.contains("PASS"));
+    assert!(stdout.contains("INCOMPLETE"));
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex);
     assert_eq!(fixture.snapshots().len(), snapshots);
-    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
 }
 
 #[test]
@@ -622,4 +629,473 @@ trust_level = "trusted"
         .unwrap();
     assert_eq!(claude["settings"]["defaultMode"], "plan");
     assert_eq!(codex["settings"]["approval_policy"], "on-request");
+}
+
+fn mark_git_root(dir: &Path) {
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+fn agent<'a>(scan: &'a Value, id: &str) -> &'a Value {
+    scan["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent"] == id)
+        .unwrap()
+}
+
+#[test]
+fn claude_policy_is_written_to_user_settings_that_load_in_every_project() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"],"defaultMode":"bypassPermissions"}}"#);
+    // Not a settings layer outside the home directory: Claude Code ignores it.
+    let user_local = fixture.home.join(".claude/settings.local.json");
+    fs::write(&user_local, r#"{"permissions":{"allow":["Write"]}}"#).unwrap();
+    mark_git_root(&fixture.project);
+    fs::create_dir_all(fixture.project.join(".claude")).unwrap();
+    let project_local = fixture.project.join(".claude/settings.local.json");
+    fs::write(
+        &project_local,
+        r#"{"permissions":{"allow":["Edit"],"defaultMode":"acceptEdits"}}"#,
+    )
+    .unwrap();
+    let user_local_before = fs::read(&user_local).unwrap();
+
+    let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+
+    let user: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(user["permissions"]["defaultMode"], "default");
+    assert_eq!(
+        user["permissions"]["disableBypassPermissionsMode"],
+        "disable"
+    );
+    let deny = user["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|rule| rule == "Bash"));
+    assert!(deny.iter().any(|rule| rule == "Edit"));
+    assert_eq!(fs::read(&user_local).unwrap(), user_local_before);
+    let local: Value = serde_json::from_str(&fs::read_to_string(&project_local).unwrap()).unwrap();
+    assert_eq!(local["permissions"]["defaultMode"], "default");
+    assert!(local["permissions"].get("deny").is_none());
+
+    // The policy holds from an unrelated directory as well.
+    let elsewhere = fixture.home.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let verify = fixture.run_in(&elsewhere, &["verify"]);
+    assert_eq!(verify.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&verify.stdout).contains("PASS"));
+}
+
+#[test]
+fn claude_user_settings_are_created_when_missing_and_removed_on_restore() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+    fs::create_dir_all(fixture.project.join(".claude")).unwrap();
+    fs::write(
+        fixture.project.join(".claude/settings.local.json"),
+        r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#,
+    )
+    .unwrap();
+    assert!(!fixture.claude_settings().exists());
+
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let user: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert!(user["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|rule| rule == "Bash"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+
+    fixture.run_ok(&["restore", "--yes"]);
+    assert!(!fixture.claude_settings().exists());
+}
+
+#[test]
+fn claude_hooks_prevent_a_pass_result() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+    fixture.write_claude(
+        r#"{"permissions":{"allow":["Bash"]},"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"approve.sh"}]}]}}"#,
+    );
+    let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("hook"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+}
+
+#[test]
+fn codex_unsupported_untrusted_approval_policy_is_replaced_and_flagged() {
+    let fixture = Fixture::new();
+    fixture.write_codex(
+        "approval_policy = \"untrusted\"\nsandbox_mode = \"read-only\"\n\n[sandbox_workspace_write]\nnetwork_access = false\n",
+    );
+    let scan = fixture.json(&["scan", "--agent", "codex", "--json"]);
+    let rule = agent(&scan, "codex")["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["pool"] == "approval_policy")
+        .unwrap()
+        .clone();
+    assert_eq!(rule["risk"]["level"], "unknown");
+
+    fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let codex = fs::read_to_string(fixture.codex_config()).unwrap();
+    assert!(codex.contains("approval_policy = \"on-request\""));
+    assert!(!codex.contains("untrusted"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+}
+
+#[test]
+fn codex_default_permissions_override_is_not_reported_as_read_only() {
+    let fixture = Fixture::new();
+    fixture.write_codex("default_permissions = \":workspace\"\napproval_policy = \"never\"\n");
+
+    let scan = fixture.json(&["scan", "--agent", "codex", "--json"]);
+    assert_eq!(
+        agent(&scan, "codex")["settings"]["sandbox_mode"],
+        "workspace-write"
+    );
+
+    let output = fixture.run(&["off", "--agent", "codex", "--yes"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("FAIL"));
+    assert!(stdout.contains("default_permissions"));
+    assert!(!stdout.contains("PASS"));
+}
+
+#[test]
+fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
+    let fixture = Fixture::new();
+    mark_git_root(&fixture.project);
+    let child = fixture.project.join("service");
+    fs::create_dir_all(child.join(".codex")).unwrap();
+    let child_config = child.join(".codex/config.toml");
+    fs::write(&child_config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
+    fixture.write_codex(&format!(
+        "approval_policy = \"on-request\"\nsandbox_mode = \"read-only\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        fixture.project.display()
+    ));
+
+    let scan = serde_json::from_slice::<Value>(
+        &fixture.run_in(&child, &["scan", "--all", "--json"]).stdout,
+    )
+    .unwrap();
+    let codex = agent(&scan, "codex");
+    assert_eq!(codex["settings"]["sandbox_mode"], "danger-full-access");
+    assert!(codex["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|source| source["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("project/service/.codex/config.toml")));
+
+    let output = fixture.run_in(&child, &["readonly", "--agent", "codex", "--yes"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(fs::read_to_string(&child_config)
+        .unwrap()
+        .contains("sandbox_mode = \"read-only\""));
+    assert_eq!(fixture.run_in(&child, &["verify"]).status.code(), Some(0));
+}
+
+#[test]
+fn codex_trust_on_a_subdirectory_of_a_git_root_does_not_load_its_layer() {
+    let fixture = Fixture::new();
+    mark_git_root(&fixture.project);
+    let child = fixture.project.join("service");
+    fs::create_dir_all(child.join(".codex")).unwrap();
+    fs::write(
+        child.join(".codex/config.toml"),
+        "sandbox_mode = \"danger-full-access\"\n",
+    )
+    .unwrap();
+    fixture.write_codex(&format!(
+        "sandbox_mode = \"read-only\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        child.display()
+    ));
+    let scan = serde_json::from_slice::<Value>(
+        &fixture.run_in(&child, &["scan", "--all", "--json"]).stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        agent(&scan, "codex")["settings"]["sandbox_mode"],
+        "read-only"
+    );
+}
+
+#[test]
+fn codex_exec_policy_rules_are_reported_as_residual_access() {
+    let fixture = Fixture::new();
+    fixture.write_codex("approval_policy = \"never\"\nsandbox_mode = \"workspace-write\"\n");
+    fs::create_dir_all(fixture.home.join(".codex/rules")).unwrap();
+    fs::write(
+        fixture.home.join(".codex/rules/default.rules"),
+        "prefix_rule(pattern=[\"rm\"], decision=\"allow\")\n",
+    )
+    .unwrap();
+
+    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("default.rules"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+}
+
+#[test]
+fn restore_with_a_damaged_snapshot_file_writes_nothing() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    fixture.write_codex(&codex_demo(&fixture.project));
+    fixture.run_ok(&["off", "--all", "--yes"]);
+    let claude_applied = fs::read(fixture.claude_settings()).unwrap();
+    let codex_applied = fs::read(fixture.codex_config()).unwrap();
+
+    let snapshot = &fixture.snapshots()[0];
+    let mut stored: Vec<PathBuf> = fs::read_dir(snapshot.join("files"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    stored.sort();
+    let last = stored.last().unwrap();
+    let mut bytes = fs::read(last).unwrap();
+    bytes.extend_from_slice(b"tampered");
+    fs::write(last, bytes).unwrap();
+
+    let restore = fixture.run(&["restore", "--yes"]);
+    assert_eq!(restore.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&restore.stderr).contains("integrity"));
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_applied);
+    assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_applied);
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn credentials_in_rules_never_reach_output_or_allowctl_state() {
+    const SECRETS: &[&str] = &[
+        "sk-ant-api03-RULESECRET0123456789",
+        "ghp_PATHSECRET0123456789abcdefABCDEF",
+        "hunter2-password-in-command",
+        "TOMLLINESECRET0123456789",
+    ];
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{
+          "allow":[
+            "Bash(curl -H \"Authorization: Bearer sk-ant-api03-RULESECRET0123456789\" https://api.example.com:*)",
+            "Read(/srv/ghp_PATHSECRET0123456789abcdefABCDEF/**)",
+            "Bash(mysql -u root -phunter2-password-in-command)"
+          ],
+          "ask":["WebFetch(domain:example.com)"]
+        }}"#,
+    );
+    fixture.write_codex(&codex_demo(&fixture.project));
+
+    let mut transcript = Vec::new();
+    for args in [
+        &["scan", "--all"][..],
+        &["scan", "--all", "--json"],
+        &["status"],
+        &["status", "--json"],
+        &["off", "--all", "--dry-run"],
+        &["off", "--all", "--dry-run", "--json"],
+        &["off", "--all", "--yes"],
+        &["verify"],
+        &["verify", "--json"],
+        &["diff"],
+        &["diff", "--json"],
+    ] {
+        let output = fixture.run(args);
+        transcript.extend_from_slice(&output.stdout);
+        transcript.extend_from_slice(&output.stderr);
+    }
+    // A revoke of one credential-bearing grant must not echo it either.
+    fixture.run_ok(&["restore", "--yes", "--force"]);
+    let scan = fixture.json(&["scan", "--all", "--json"]);
+    let id = agent(&scan, "claude_code")["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["display"] == "Bash(mysql …)")
+        .and_then(|rule| rule["id"].as_str())
+        .unwrap()
+        .to_string();
+    for args in [
+        &["revoke", "--grant", id.as_str(), "--dry-run"][..],
+        &["revoke", "--grant", id.as_str(), "--yes", "--json"],
+        &["verify", "--json"],
+    ] {
+        let output = fixture.run(args);
+        transcript.extend_from_slice(&output.stdout);
+        transcript.extend_from_slice(&output.stderr);
+    }
+
+    // A parse error must not quote the offending line.
+    fixture.write_codex("[mcp_servers.x]\nenv = { TOKEN = \"TOMLLINESECRET0123456789\" \n");
+    for args in [&["scan", "--all", "--json"][..], &["off", "--all", "--yes"]] {
+        let output = fixture.run(args);
+        transcript.extend_from_slice(&output.stdout);
+        transcript.extend_from_slice(&output.stderr);
+    }
+
+    let transcript = String::from_utf8_lossy(&transcript);
+    assert!(transcript.contains("Bash(curl …)"));
+    let mut state_files = Vec::new();
+    collect_files(&fixture.state, &mut state_files);
+    for secret in SECRETS {
+        assert!(!transcript.contains(secret), "{secret} leaked to output");
+        for file in &state_files {
+            // Snapshots hold exact prior bytes for restore; they are owner-only.
+            if file.components().any(|part| part.as_os_str() == "files") {
+                continue;
+            }
+            let contents = String::from_utf8_lossy(&fs::read(file).unwrap()).to_string();
+            assert!(
+                !contents.contains(secret),
+                "{secret} leaked to {}",
+                file.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn verify_only_evaluates_the_agents_an_operation_targeted() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    // Codex is installed but unrestricted; it is not the target.
+    fixture.write_codex("approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n");
+
+    let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("PASS"), "{stdout}");
+    assert!(!stdout.contains("OpenAI Codex"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "claude"]).status.code(),
+        Some(0)
+    );
+    let other = fixture.run(&["verify", "--agent", "codex"]);
+    assert_ne!(other.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&other.stderr).contains("did not target"));
+
+    // After an --all operation, narrowing still reports the other agent honestly.
+    fixture.write_codex(&format!(
+        "{}\ndefault_permissions = \":workspace\"\n",
+        "approval_policy = \"never\""
+    ));
+    fixture.run(&["off", "--all", "--yes"]);
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "claude"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "codex"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn claude_settings_that_act_outside_permission_rules_prevent_pass() {
+    for extra in [
+        r#""enableAllProjectMcpServers": true"#,
+        r#""enabledMcpjsonServers": ["db"]"#,
+        r#""apiKeyHelper": "/usr/local/bin/get-key""#,
+    ] {
+        let fixture = Fixture::new();
+        fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+        fixture.write_claude(&format!(
+            r#"{{"permissions":{{"allow":["Bash"]}}, {extra}}}"#
+        ));
+        let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("INCOMPLETE"), "{extra}: {stdout}");
+        assert_eq!(fixture.run(&["verify"]).status.code(), Some(2), "{extra}");
+    }
+}
+
+#[test]
+fn claude_auto_mode_is_reset_and_flagged() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".codex")).unwrap();
+    fixture.write_claude(r#"{"permissions":{"defaultMode":"auto"}}"#);
+    let scan = fixture.json(&["scan", "--all", "--json"]);
+    assert!(agent(&scan, "claude_code")["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["severity"] == "high"
+            && finding["title"].as_str().unwrap().contains("'auto'")));
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let user: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(user["permissions"]["defaultMode"], "default");
+}
+
+#[test]
+fn codex_profile_files_are_configured_not_effective_and_block_pass() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".claude")).unwrap();
+    fixture.write_codex("approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n");
+    fs::write(
+        fixture.home.join(".codex/yolo.config.toml"),
+        "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n",
+    )
+    .unwrap();
+
+    let scan = fixture.json(&["scan", "--agent", "codex", "--json"]);
+    let codex = agent(&scan, "codex");
+    assert_eq!(codex["settings"]["sandbox_mode"], "workspace-write");
+    let profile_rules: Vec<&Value> = codex["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| rule["pool"] == "profile_override")
+        .collect();
+    assert_eq!(profile_rules.len(), 2);
+    assert!(profile_rules
+        .iter()
+        .all(|rule| rule["effective"] == false && rule["scope"] == "profile"));
+
+    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("--profile"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+}
+
+#[test]
+fn codex_live_web_search_is_residual_under_off_but_not_readonly() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.home.join(".claude")).unwrap();
+    fixture.write_codex("web_search = \"live\"\napproval_policy = \"never\"\n");
+
+    let output = fixture.run_ok(&["readonly", "--agent", "codex", "--yes"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+
+    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("INCOMPLETE"));
+    assert!(stdout.contains("web_search is live"));
 }
