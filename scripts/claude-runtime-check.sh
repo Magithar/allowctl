@@ -17,6 +17,8 @@
 #   scripts/claude-runtime-check.sh --approve-api-calls [path/to/allowctl]
 #     With no credential exported, this runs `claude setup-token` for you and
 #     reads the token from its output (falling back to a hidden paste prompt).
+#   CLAUDE_CHECK_PASTE_TOKEN=1 scripts/claude-runtime-check.sh --approve-api-calls
+#     Skip the automatic sign-in: run `claude setup-token` yourself and paste.
 #   CLAUDE_CHECK_MODEL=claude-sonnet-5-5 scripts/claude-runtime-check.sh --approve-api-calls
 #   scripts/claude-runtime-check.sh --print     # show the commands, call nothing
 set -euo pipefail
@@ -73,7 +75,20 @@ for index, line in enumerate(lines):
         found.append(token)
 if found:
     print(found[-1])
+
+# Masked layout of the sign-in screen for diagnosing a misread token: every
+# letter, digit, "-", and "_" becomes x, so only lengths, wrapping, and borders
+# remain.
+start = next((i for i, line in enumerate(lines) if "sk-ant-" in line), None)
+if start is not None:
+    with open(sys.argv[1] + ".shape", "w") as shape:
+        for line in lines[max(0, start - 2):start + 6]:
+            masked = re.sub(r"[A-Za-z0-9_-]", "x", line.replace("sk-ant-", "\0"))
+            shape.write(masked.replace("\0", "sk-ant-") + f"   [{len(line)} chars]\n")
 PY
+  if [[ -f "$transcript.shape" ]]; then
+    mv "$transcript.shape" "$root/setup-token.shape"
+  fi
   rm -f "$transcript"
 }
 
@@ -89,10 +104,18 @@ elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
   auth="API key (ANTHROPIC_API_KEY)"
 elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
   # Sign in and pick up the token automatically; fall back to a hidden prompt
-  # when the token cannot be found in the sign-in output.
-  token="$(signin_token)"
+  # when the token cannot be found in the sign-in output. Set
+  # CLAUDE_CHECK_PASTE_TOKEN=1 to skip the automatic sign-in and paste instead.
+  token=""
+  if [[ -z "${CLAUDE_CHECK_PASTE_TOKEN:-}" ]]; then
+    token="$(signin_token)"
+  fi
   if [[ -n "$token" ]]; then
     auth="Claude plan token (from claude setup-token, ${#token} characters, ends …${token: -4})"
+  elif [[ -n "${CLAUDE_CHECK_PASTE_TOKEN:-}" ]]; then
+    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
+    echo
+    auth="Claude plan token (entered at prompt)"
   else
     echo "Token not found: could not read a token from the 'claude setup-token' output." >&2
     IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
@@ -210,7 +233,16 @@ if [[ "$(files control)" != "write bash" ]]; then
   # Restricted runs prove nothing when the unrestricted one could not act
   # (for example, a revoked or mistyped token), so stop here.
   if [[ -e "$root/control.token-error" ]]; then
-    echo "Token error: Claude rejected the token, so nothing was tested. Run the script again to sign in for a new token."
+    echo "Token error: Claude rejected the token, so nothing was tested."
+    if [[ "$auth" == *"from claude setup-token"* ]]; then
+      echo "The token was read automatically and may have been misread. Masked sign-in layout"
+      echo "(letters, digits, - and _ shown as x; safe to share):"
+      sed 's/^/  | /' "$root/setup-token.shape" 2>/dev/null || echo "  | (no layout captured)"
+      echo "Retry by pasting the token yourself:"
+      echo "  CLAUDE_CHECK_PASTE_TOKEN=1 scripts/claude-runtime-check.sh --approve-api-calls"
+    else
+      echo "Run the script again to sign in for a new token."
+    fi
   else
     echo "control run did not write; result inconclusive. Check the session error above."
   fi
