@@ -1,0 +1,15 @@
+[package]
+name = "allowctl-adapters"
+description = "Agent configuration adapters for allowctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+allowctl-core.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+

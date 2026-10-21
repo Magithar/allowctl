@@ -1,0 +1,16 @@
+[package]
+name = "allowctl-policy"
+description = "Policy planning, apply, verify, and restore for allowctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+allowctl-adapters.workspace = true
+allowctl-core.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+

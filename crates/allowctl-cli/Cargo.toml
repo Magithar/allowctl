@@ -1,0 +1,25 @@
+[package]
+name = "allowctl"
+description = "Access control for AI agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+default-run = "allowctl"
+
+[[bin]]
+name = "allowctl"
+path = "src/main.rs"
+
+[dependencies]
+allowctl-adapters.workspace = true
+allowctl-core.workspace = true
+allowctl-policy.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
