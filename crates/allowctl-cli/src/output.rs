@@ -1,0 +1,520 @@
+use allowctl_core::models::{
+    AgentScan, PermissionRule, RiskLevel, ScanDiff, ScanReport, SourceFormat,
+};
+use allowctl_core::Error;
+use allowctl_core::Result;
+use allowctl_policy::{PreparedPlan, RestoreOutcome, VerifyReport};
+use serde::Serialize;
+
+const MAX_GRANTS: usize = 10;
+const MAX_FINDINGS: usize = 5;
+const MAX_UNKNOWN: usize = 6;
+const MAX_SKIPPED: usize = 10;
+
+pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|error| Error::state(format!("cannot serialize output: {error}")))?;
+    println!("{text}");
+    Ok(())
+}
+
+pub fn print_scan_human(report: &ScanReport) {
+    println!(
+        "allowctl scan {}  {}",
+        short_id(&report.id),
+        report.created_at
+    );
+    println!("Project: {}", safe(&report.cwd.display().to_string()));
+
+    let installed: Vec<&AgentScan> = report.installed_agents().collect();
+    if installed.is_empty() {
+        println!("\nNo supported agent configuration was found.");
+        return;
+    }
+
+    for scan in installed {
+        println!("\n{}", scan.agent.display_name());
+        let existing: Vec<String> = scan
+            .sources
+            .iter()
+            .filter(|source| source.exists)
+            .map(|source| safe(&source.label()))
+            .collect();
+        if !existing.is_empty() {
+            println!("  config: {}", existing.join(", "));
+        }
+        if !scan.settings.is_empty() {
+            let settings = scan
+                .settings
+                .iter()
+                .map(|(key, value)| format!("{key}={}", safe(value)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  settings: {settings}");
+        }
+
+        let grants: Vec<&PermissionRule> = scan.grants().collect();
+        let counts = risk_counts(grants.iter().copied());
+        println!("  grants: {} ({})", grants.len(), format_counts(&counts));
+
+        let mut sorted = grants.clone();
+        sorted.sort_by(|a, b| {
+            b.risk
+                .level
+                .rank()
+                .cmp(&a.risk.level.rank())
+                .then_with(|| a.raw.cmp(&b.raw))
+        });
+        for rule in sorted.iter().take(MAX_GRANTS) {
+            println!(
+                "    {:<8} {:<5} {} [{}] {} ({})",
+                rule.risk.level.label(),
+                rule.effect.as_str(),
+                safe(&rule.raw),
+                rule.risk.category.label(),
+                safe(&rule.source_path.display().to_string()),
+                rule.scope
+            );
+            if !rule.effective {
+                println!(
+                    "             shadowed by deny rule {}",
+                    safe(rule.shadowed_by.as_deref().unwrap_or("unknown"))
+                );
+            }
+        }
+        if sorted.len() > MAX_GRANTS {
+            println!(
+                "    ... {} more grant(s); use --json for the full list",
+                sorted.len() - MAX_GRANTS
+            );
+        }
+
+        let mut findings: Vec<_> = scan.findings.iter().collect();
+        findings.sort_by(|a, b| {
+            b.severity
+                .rank()
+                .cmp(&a.severity.rank())
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        for finding in findings.iter().take(MAX_FINDINGS) {
+            println!(
+                "    finding {:<8} {}",
+                finding.severity.label(),
+                safe(&finding.title)
+            );
+        }
+        if findings.len() > MAX_FINDINGS {
+            println!("    ... {} more finding(s)", findings.len() - MAX_FINDINGS);
+        }
+
+        println!(
+            "  coverage: discovery {}, enforcement {}",
+            scan.coverage.discovery, scan.coverage.enforcement
+        );
+        for unknown in scan.coverage.unknown_access.iter().take(MAX_UNKNOWN) {
+            println!(
+                "    unknown  {:<8} {}",
+                unknown.severity.label(),
+                safe(&unknown.description)
+            );
+        }
+        if scan.coverage.unknown_access.len() > MAX_UNKNOWN {
+            println!(
+                "    ... {} more unknown access path(s)",
+                scan.coverage.unknown_access.len() - MAX_UNKNOWN
+            );
+        }
+        for warning in &scan.warnings {
+            println!("  warning: {}", safe(warning));
+        }
+    }
+
+    let counts = risk_counts(report.grants());
+    println!(
+        "\nSummary: {} installed agent(s), {} grant(s) — {}",
+        report.installed_agents().count(),
+        report.grants().count(),
+        format_counts(&counts)
+    );
+    println!("Next: allowctl status, allowctl off --dry-run --all");
+}
+
+pub fn print_status_human(report: &ScanReport) {
+    println!("Allowctl status");
+    println!("Project: {}", safe(&report.cwd.display().to_string()));
+    println!();
+    println!(
+        "{:<20} {:<10} {:>7} {:<10} {:<10} {:<10}",
+        "AGENT", "INSTALLED", "GRANTS", "MAX RISK", "DISCOVERY", "ENFORCE"
+    );
+    for scan in &report.agents {
+        println!(
+            "{:<20} {:<10} {:>7} {:<10} {:<10} {:<10}",
+            scan.agent.display_name(),
+            if scan.installed { "yes" } else { "no" },
+            scan.grants().count(),
+            scan.max_risk().label(),
+            scan.coverage.discovery.to_string(),
+            scan.coverage.enforcement.to_string()
+        );
+    }
+
+    let mut grants: Vec<&PermissionRule> = report.grants().collect();
+    grants.sort_by(|a, b| {
+        b.risk
+            .level
+            .rank()
+            .cmp(&a.risk.level.rank())
+            .then_with(|| a.raw.cmp(&b.raw))
+    });
+    if !grants.is_empty() {
+        println!("\nHighest-risk grants:");
+        for rule in grants.iter().take(5) {
+            println!(
+                "  {:<8} {} [{}] {}",
+                rule.risk.level.label(),
+                safe(&rule.raw),
+                rule.risk.category.label(),
+                safe(&rule.source_path.display().to_string())
+            );
+        }
+    }
+
+    let unknowns: usize = report
+        .agents
+        .iter()
+        .map(|scan| scan.coverage.unknown_access.len())
+        .sum();
+    if unknowns > 0 {
+        println!(
+            "\n{unknowns} access path(s) are outside allowctl's control (credentials, sessions, hooks, plugins, or MCP tools)."
+        );
+    }
+    println!("\nRecommended next step: allowctl off --dry-run --all");
+}
+
+pub fn print_plan_human(prepared: &PreparedPlan, dry_run: bool) {
+    println!(
+        "Policy: {}{} ({})",
+        prepared.edit.profile,
+        if prepared.edit.grant_ids.is_some() {
+            " (selected grants)"
+        } else {
+            ""
+        },
+        if dry_run { "dry run" } else { "plan" }
+    );
+    println!("Operation: {}", prepared.operation_id);
+    println!();
+
+    if prepared.edit.actions.is_empty() {
+        println!("No configuration changes are proposed.");
+    } else {
+        println!("Proposed edits:");
+        for action in &prepared.edit.actions {
+            println!(
+                "  {} ({}, {})",
+                safe(&action.path.display().to_string()),
+                action.scope,
+                format_name(action.format)
+            );
+            for summary in &action.summary {
+                println!("    - {}", safe(summary));
+            }
+        }
+    }
+
+    if !prepared.edit.checks.is_empty() {
+        println!("\nVerification checks: {}", prepared.edit.checks.len());
+    }
+    if !prepared.edit.warnings.is_empty() {
+        println!("\nWarnings:");
+        for warning in &prepared.edit.warnings {
+            println!("  - {}", safe(warning));
+        }
+    }
+    if !prepared.edit.skipped.is_empty() {
+        println!("\nOutside allowctl's control:");
+        for skipped in prepared.edit.skipped.iter().take(MAX_SKIPPED) {
+            println!(
+                "  - {}{}",
+                safe(&skipped.description),
+                skipped
+                    .source
+                    .as_ref()
+                    .map(|path| format!(" ({}):", safe(&path.display().to_string())))
+                    .unwrap_or_else(|| ":".to_string())
+            );
+            println!("    {}", safe(&skipped.reason));
+        }
+        if prepared.edit.skipped.len() > MAX_SKIPPED {
+            println!(
+                "  ... {} more path(s); use --json for the full list",
+                prepared.edit.skipped.len() - MAX_SKIPPED
+            );
+        }
+    }
+
+    if dry_run && !prepared.edit.actions.is_empty() {
+        println!("\nDry run only: no files were changed and no snapshot was created.");
+    }
+}
+
+pub fn print_verify_human(report: &VerifyReport) {
+    println!(
+        "Verification — {}{} (operation {})",
+        report.profile,
+        if report.grant_ids.is_some() {
+            " (selected grants)"
+        } else {
+            ""
+        },
+        short_id(&report.operation_id)
+    );
+
+    let failed_checks: Vec<_> = report.checks.iter().filter(|check| !check.passed).collect();
+    println!(
+        "Checks: {} passed, {} failed ({} total)",
+        report.checks.len() - failed_checks.len(),
+        failed_checks.len(),
+        report.checks.len()
+    );
+    for check in &failed_checks {
+        println!(
+            "  FAIL {}: {}",
+            safe(&check.description),
+            safe(&check.detail)
+        );
+    }
+
+    let controllable = report.controllable_violations();
+    let residual = report.residual_count();
+    if report.violations.is_empty() {
+        println!("Remaining access: none detected in modeled configuration.");
+    } else {
+        println!(
+            "Remaining access: {} controllable, {} outside allowctl's control",
+            controllable, residual
+        );
+        for violation in &report.violations {
+            println!(
+                "  {:<8} [{}] {}{}",
+                violation.severity.label(),
+                violation.agent.display_name(),
+                safe(&violation.description),
+                if violation.controllable {
+                    String::new()
+                } else {
+                    "  (outside allowctl's control)".to_string()
+                }
+            );
+            if let Some(source) = &violation.source {
+                println!("           {}", safe(&source.display().to_string()));
+            }
+        }
+    }
+
+    println!("\nCoverage:");
+    for scan in report.scan.agents.iter().filter(|scan| scan.installed) {
+        println!(
+            "  {}: discovery {}, enforcement {}, {} unknown access path(s)",
+            scan.agent.display_name(),
+            scan.coverage.discovery,
+            scan.coverage.enforcement,
+            scan.coverage.unknown_access.len()
+        );
+    }
+
+    if report.passed() {
+        println!("\nPASS: applied restrictions are in effect.");
+    } else if report.control_failures() == 0 {
+        println!(
+            "\nINCOMPLETE: applied edits verify, but {residual} access path(s) remain outside allowctl's control."
+        );
+    } else {
+        println!(
+            "\nFAIL: {} failed check(s) and {} controllable violation(s); {residual} residual path(s).",
+            failed_checks.len(),
+            controllable
+        );
+    }
+}
+
+pub fn print_restore_human(outcome: &RestoreOutcome) {
+    println!("Restored snapshot {}", outcome.snapshot.id);
+    println!(
+        "Source operation: {} ({})",
+        short_id(&outcome.snapshot.operation_id),
+        outcome.snapshot.profile
+    );
+    println!("Files restored: {}", outcome.receipt.files.len());
+    if outcome.receipt.forced {
+        println!("Warning: restore was forced; conflicting changes were overwritten.");
+    }
+    println!(
+        "The last applied policy is no longer in effect; the apply receipt is kept for audit."
+    );
+}
+
+pub fn print_diff_human(diff: &ScanDiff) {
+    println!(
+        "Scan diff {} -> {}",
+        short_id(&diff.from),
+        short_id(&diff.to)
+    );
+    if diff.added.is_empty() && diff.removed.is_empty() && diff.changed_risk.is_empty() {
+        println!("No permission changes.");
+        return;
+    }
+    for rule in &diff.added {
+        println!(
+            "  + {:<8} {} [{}] {}",
+            rule.risk.level.label(),
+            safe(&rule.raw),
+            rule.risk.category.label(),
+            safe(&rule.source_path.display().to_string())
+        );
+    }
+    for rule in &diff.removed {
+        println!(
+            "  - {:<8} {} [{}] {}",
+            rule.risk.level.label(),
+            safe(&rule.raw),
+            rule.risk.category.label(),
+            safe(&rule.source_path.display().to_string())
+        );
+    }
+    for change in &diff.changed_risk {
+        println!(
+            "  ~ {} {} -> {}",
+            safe(&change.raw),
+            change.before.label(),
+            change.after.label()
+        );
+    }
+}
+
+pub fn plan_json(prepared: &PreparedPlan, dry_run: bool) -> serde_json::Value {
+    serde_json::json!({
+        "operation_id": prepared.operation_id,
+        "profile": prepared.edit.profile.as_str(),
+        "grant_ids": &prepared.edit.grant_ids,
+        "dry_run": dry_run,
+        "already_compliant": prepared.edit.already_compliant,
+        "agents": prepared.edit.agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
+        "files": prepared.edit.actions.iter().map(|action| serde_json::json!({
+            "path": action.path,
+            "scope": action.scope.as_str(),
+            "format": format_name(action.format),
+            "changes": &action.summary,
+            "before_hash": action.expected_hash,
+            "after_hash": allowctl_core::fsutil::sha256_hex(action.after.as_bytes()),
+        })).collect::<Vec<_>>(),
+        "checks": prepared.edit.checks.iter().map(|check| check.describe()).collect::<Vec<_>>(),
+        "warnings": &prepared.edit.warnings,
+        "skipped": prepared.edit.skipped.iter().map(|skipped| serde_json::json!({
+            "description": skipped.description,
+            "source": skipped.source,
+            "reason": skipped.reason,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub fn verify_json(report: &VerifyReport) -> serde_json::Value {
+    serde_json::json!({
+        "operation_id": report.operation_id,
+        "profile": report.profile.as_str(),
+        "grant_ids": &report.grant_ids,
+        "snapshot_id": report.snapshot_id,
+        "passed": report.passed(),
+        "control_failures": report.control_failures(),
+        "residual": report.residual_count(),
+        "checks": report.checks.iter().map(|check| serde_json::json!({
+            "description": check.description,
+            "passed": check.passed,
+            "detail": check.detail,
+        })).collect::<Vec<_>>(),
+        "violations": report.violations.iter().map(|violation| serde_json::json!({
+            "agent": violation.agent.as_str(),
+            "severity": violation.severity.label(),
+            "description": violation.description,
+            "source": violation.source,
+            "controllable": violation.controllable,
+        })).collect::<Vec<_>>(),
+        "coverage": report.scan.agents.iter().filter(|scan| scan.installed).map(|scan| serde_json::json!({
+            "agent": scan.agent.as_str(),
+            "discovery": scan.coverage.discovery.label(),
+            "enforcement": scan.coverage.enforcement.label(),
+            "unknown_access": scan.coverage.unknown_access.len(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub fn restore_json(outcome: &RestoreOutcome) -> serde_json::Value {
+    serde_json::json!({
+        "restore_id": outcome.receipt.id,
+        "snapshot_id": outcome.snapshot.id,
+        "source_operation_id": outcome.snapshot.operation_id,
+        "profile": outcome.snapshot.profile.as_str(),
+        "forced": outcome.receipt.forced,
+        "files": outcome.receipt.files.iter().map(|file| serde_json::json!({
+            "path": file.path,
+            "before_hash": file.before_hash,
+            "after_hash": file.after_hash,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn risk_counts<'a>(rules: impl Iterator<Item = &'a PermissionRule>) -> [usize; 5] {
+    let mut counts = [0usize; 5];
+    for rule in rules {
+        let index = match rule.risk.level {
+            RiskLevel::Critical => 0,
+            RiskLevel::High => 1,
+            RiskLevel::Medium => 2,
+            RiskLevel::Low => 3,
+            RiskLevel::Unknown => 4,
+        };
+        counts[index] += 1;
+    }
+    counts
+}
+
+fn format_counts(counts: &[usize; 5]) -> String {
+    let labels = ["critical", "high", "medium", "low", "unknown"];
+    let mut parts = Vec::new();
+    for (index, count) in counts.iter().enumerate() {
+        if *count > 0 {
+            parts.push(format!("{} {}", count, labels[index]));
+        }
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn format_name(format: SourceFormat) -> &'static str {
+    match format {
+        SourceFormat::Json => "json",
+        SourceFormat::Toml => "toml",
+    }
+}
+
+fn short_id(id: &str) -> &str {
+    id.get(id.len().saturating_sub(12)..).unwrap_or(id)
+}
+
+fn safe(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_control() && character != '\t' {
+                '?'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
