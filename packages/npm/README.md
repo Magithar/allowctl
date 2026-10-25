@@ -19,7 +19,7 @@ The root package contains a small Node wrapper. Prebuilt binaries are published 
 | Windows arm64 | `@allowctl/cli-win32-arm64` |
 | Windows x64 | `@allowctl/cli-win32-x64` |
 
-There is no install script and no network access during install. If optional dependencies are disabled, the wrapper cannot find a binary and fails with instructions. For local development, set `ALLOWCTL_BINARY` to a built binary:
+There is no install script and no network access during install. If optional dependencies are disabled, the wrapper cannot find a binary and fails with instructions. For local development, set `ALLOWCTL_BINARY` to a built binary. The wrapper then runs that file instead of the packaged binary and says so on stderr; anything that can set your environment can point it at a different program, so do not set it outside development:
 
 ```sh
 cargo build --release

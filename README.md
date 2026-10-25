@@ -21,7 +21,7 @@ The first release supports **Claude Code**, **OpenAI Codex**, and **Gemini CLI**
 
 ## Install
 
-With npm (Node.js 18 or newer):
+With npm (Node.js 18 or newer), once the first release is published. Until then, install from source below.
 
 ```sh
 npm install --global allowctl

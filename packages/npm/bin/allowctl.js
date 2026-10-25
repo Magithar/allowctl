@@ -12,6 +12,11 @@ try {
   console.error(`allowctl: ${error.message}`);
   process.exit(1);
 }
+// An override runs whatever file it names, including one that only prints
+// PASS, so it is always announced on stderr rather than applied silently.
+if (process.env.ALLOWCTL_BINARY) {
+  console.error(`allowctl: using ALLOWCTL_BINARY=${binary}, not the packaged binary`);
+}
 
 const child = spawn(binary, process.argv.slice(2), {
   stdio: 'inherit',

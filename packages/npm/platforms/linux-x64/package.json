@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Magithar/agent-scope.git",
+    "url": "git+https://github.com/Magithar/allowctl.git",
     "directory": "packages/npm/platforms/linux-x64"
   },
   "os": [

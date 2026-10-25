@@ -5,12 +5,12 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Magithar/agent-scope.git",
+    "url": "git+https://github.com/Magithar/allowctl.git",
     "directory": "packages/npm"
   },
-  "homepage": "https://github.com/Magithar/agent-scope#readme",
+  "homepage": "https://github.com/Magithar/allowctl#readme",
   "bugs": {
-    "url": "https://github.com/Magithar/agent-scope/issues"
+    "url": "https://github.com/Magithar/allowctl/issues"
   },
   "keywords": [
     "ai",

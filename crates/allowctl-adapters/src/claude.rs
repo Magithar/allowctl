@@ -8,8 +8,8 @@ use allowctl_core::fsutil;
 use allowctl_core::models::Needle;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
-    Finding, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel, Scope, Selection,
-    SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
+    Finding, McpServerState, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel,
+    Scope, Selection, SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
 };
 use allowctl_core::redact;
 use allowctl_core::{Error, Result};
@@ -883,7 +883,7 @@ fn collect_mcp_servers(
 
         let label = redact::text(name);
         let reason = format!("MCP server '{label}': {detail}");
-        let rule = PermissionRule::new(
+        let mut rule = PermissionRule::new(
             AgentId::ClaudeCode,
             Effect::Allow,
             "mcp_server",
@@ -895,6 +895,10 @@ fn collect_mcp_servers(
             false,
             RiskAssessment::new(level, RiskCategory::McpServer, reason.clone()),
         );
+        rule.mcp_server = Some(McpServerState {
+            enabled,
+            trusted: false,
+        });
         findings.push(Finding::new(
             AgentId::ClaudeCode,
             level,

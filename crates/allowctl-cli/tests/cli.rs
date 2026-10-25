@@ -504,6 +504,31 @@ fn off_blocks_user_mcp_tools_and_disables_project_servers() {
 }
 
 #[test]
+fn mcp_inventory_reports_configured_trust_and_disabled_state() {
+    let fixture = Fixture::new();
+    fixture.write_gemini(
+        r#"{"mcpServers":{"trusted-srv":{"command":"a","trust":true},"plain-srv":{"command":"b"}}}"#,
+    );
+    fixture.write_codex("[mcp_servers.off-srv]\ncommand = \"c\"\nenabled = false\n");
+
+    let inventory = fixture.json(&["mcp", "--json"]);
+    let servers = inventory["servers"].as_array().unwrap();
+    let find = |name: &str| {
+        servers
+            .iter()
+            .find(|server| server["name"] == name)
+            .unwrap_or_else(|| panic!("{name} missing: {servers:?}"))
+            .clone()
+    };
+    assert_eq!(find("trusted-srv")["trusted"], true);
+    assert_eq!(find("trusted-srv")["status"], "enabled");
+    assert_eq!(find("plain-srv")["trusted"], false);
+    assert_eq!(find("plain-srv")["status"], "enabled");
+    assert_eq!(find("off-srv")["status"], "disabled");
+    assert_eq!(find("off-srv")["trusted"], false);
+}
+
+#[test]
 fn completions_render_for_supported_shells() {
     let fixture = Fixture::new();
     for (shell, needle) in [

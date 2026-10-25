@@ -198,7 +198,7 @@ pub fn mcp_json(report: &ScanReport) -> serde_json::Value {
                 "name": redact::text(name),
                 "status": status,
                 "risk": rule.risk.level.label().to_ascii_lowercase(),
-                "trusted": rule.risk.level == RiskLevel::Critical,
+                "trusted": rule.mcp_server.is_some_and(|state| state.trusted),
                 "scope": rule.scope.as_str(),
                 "source": rule.source_path,
                 "grant_id": rule.id,
@@ -235,7 +235,8 @@ fn mcp_entries(report: &ScanReport) -> Vec<(&PermissionRule, &'static str)> {
             rule.pool == "mcp_server" && matches!(rule.effect, Effect::Allow | Effect::Ask)
         })
         .map(|rule| {
-            let status = if rule.risk.level == RiskLevel::Low {
+            let enabled = rule.mcp_server.is_none_or(|state| state.enabled);
+            let status = if !enabled {
                 "disabled"
             } else if !rule.effective {
                 "blocked"

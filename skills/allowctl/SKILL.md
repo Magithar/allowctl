@@ -34,7 +34,7 @@ allowctl --version
 If it is missing, offer the install options and stop:
 
 ```sh
-npm install --global allowctl
+npm install --global allowctl   # once published to npm
 # or, inside this repository
 cargo install --path crates/allowctl-cli
 ```

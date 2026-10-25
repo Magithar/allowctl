@@ -5,8 +5,9 @@ use allowctl_core::discovery::{push_unique_source, DiscoveryContext};
 use allowctl_core::fsutil;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
-    Finding, Needle, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel, Scope,
-    Selection, SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
+    Finding, McpServerState, Needle, PermissionRule, Profile, RiskAssessment, RiskCategory,
+    RiskLevel, Scope, Selection, SkippedAccess, SourceFormat, UnknownAccess,
+    ADAPTER_INTERFACE_VERSION,
 };
 use allowctl_core::redact;
 use allowctl_core::{Error, Result};
@@ -390,6 +391,10 @@ fn scan_gemini(ctx: &DiscoveryContext) -> Result<AgentScan> {
             risk.clone(),
         );
         rule.precedence = SETTINGS_RULE_BASE + if trusted { 200 } else { 100 };
+        rule.mcp_server = Some(McpServerState {
+            enabled: true,
+            trusted,
+        });
         if trusted {
             findings.push(Finding::new(
                 AgentId::GeminiCli,

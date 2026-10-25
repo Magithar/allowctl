@@ -35,18 +35,41 @@ function packageFiles(directory) {
   return files;
 }
 
+// The root package pins each platform package to the same version, so a bump
+// must update those pins too or npm would install the previous binaries.
+function stale(pkg) {
+  const fields = [];
+  if (pkg.version !== version[1]) {
+    fields.push(['version', pkg.version]);
+  }
+  for (const [name, pinned] of Object.entries(pkg.optionalDependencies || {})) {
+    if (name.startsWith('@allowctl/') && pinned !== version[1]) {
+      fields.push([`optionalDependencies.${name}`, pinned]);
+    }
+  }
+  return fields;
+}
+
 let failed = false;
 for (const path of packageFiles(join(root, 'packages', 'npm'))) {
   const pkg = JSON.parse(readFileSync(path, 'utf8'));
   const label = relative(root, path);
-  if (pkg.version === version[1]) {
+  const fields = stale(pkg);
+  if (fields.length === 0) {
     continue;
   }
   if (check) {
-    console.error(`${label}: expected ${version[1]}, found ${pkg.version}`);
+    for (const [field, found] of fields) {
+      console.error(`${label}: ${field} expected ${version[1]}, found ${found}`);
+    }
     failed = true;
   } else {
     pkg.version = version[1];
+    for (const name of Object.keys(pkg.optionalDependencies || {})) {
+      if (name.startsWith('@allowctl/')) {
+        pkg.optionalDependencies[name] = version[1];
+      }
+    }
     writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`);
     console.log(`updated ${label} to ${version[1]}`);
   }

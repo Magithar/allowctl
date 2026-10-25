@@ -8,8 +8,8 @@ use allowctl_core::fsutil;
 use allowctl_core::models::Needle;
 use allowctl_core::models::{
     AgentId, AgentScan, Check, ConfigSource, Coverage, CoverageState, EditPlan, Effect, FileAction,
-    Finding, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel, Scope, Selection,
-    SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
+    Finding, McpServerState, PermissionRule, Profile, RiskAssessment, RiskCategory, RiskLevel,
+    Scope, Selection, SkippedAccess, SourceFormat, UnknownAccess, ADAPTER_INTERFACE_VERSION,
 };
 use allowctl_core::redact;
 use allowctl_core::{Error, Result};
@@ -420,6 +420,10 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     RiskAssessment::new(level, RiskCategory::McpServer, reason.clone()),
                 );
                 rule.effective = enabled;
+                rule.mcp_server = Some(McpServerState {
+                    enabled,
+                    trusted: false,
+                });
                 if enabled {
                     findings.push(Finding::new(
                         AgentId::Codex,

@@ -88,6 +88,7 @@ test(
     );
     assert.equal(result.status, 7);
     assert.equal(result.stdout, 'scan\n--json\n');
+    assert.match(result.stderr, /using ALLOWCTL_BINARY=.*not the packaged binary/);
   },
 );
 
@@ -110,3 +111,20 @@ test(
     }
   },
 );
+
+test('package links point at the allowctl repository', () => {
+  const cargo = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'Cargo.toml'), 'utf8');
+  const repository = /^repository = "([^"]+)"/m.exec(cargo)[1];
+  const manifests = [require('../package.json')].concat(
+    Object.keys(PLATFORM_PACKAGES).map((platform) => require(`../platforms/${platform}/package.json`)),
+  );
+  for (const pkg of manifests) {
+    assert.equal(pkg.repository.url, `git+${repository}.git`, pkg.name);
+    if (pkg.homepage) {
+      assert.ok(pkg.homepage.startsWith(repository), pkg.name);
+    }
+    if (pkg.bugs) {
+      assert.equal(pkg.bugs.url, `${repository}/issues`, pkg.name);
+    }
+  }
+});
