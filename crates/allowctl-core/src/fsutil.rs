@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -32,6 +32,26 @@ pub fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|metadata| metadata.file_type().is_symlink())
         .unwrap_or(false)
+}
+
+/// A key that is equal for two paths naming the same file, such as `/var/x`
+/// and `/private/var/x` on macOS. A file that does not exist yet is keyed by
+/// its canonical parent directory, so a user settings file allowctl may create
+/// still matches a project path that reaches it through a symbolic link.
+pub fn file_identity(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)
+            .map(|parent| parent.join(name))
+            .unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    }
+}
+
+pub fn same_file(left: &Path, right: &Path) -> bool {
+    left == right || file_identity(left) == file_identity(right)
 }
 
 pub fn ensure_mutable_target(path: &Path) -> Result<()> {

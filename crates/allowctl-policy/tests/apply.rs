@@ -246,3 +246,38 @@ fn codex_system_config_is_overridden_by_the_user_file() {
         .unwrap();
     assert_eq!(codex.settings["sandbox_mode"], "read-only");
 }
+
+#[cfg(unix)]
+#[test]
+fn apply_refuses_two_edits_to_one_file_under_different_paths() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let report = allowctl_policy::scan(&fixture.ctx, None).unwrap();
+    let mut prepared =
+        allowctl_policy::build_plan(&fixture.ctx, &report, Profile::Off, &Selection::All).unwrap();
+    let alias = fixture.ctx.home.parent().unwrap().join("claude-alias");
+    symlink(&fixture.ctx.claude_dir, &alias).unwrap();
+    let mut duplicate = prepared
+        .edit
+        .actions
+        .iter()
+        .find(|action| action.path == fixture.claude())
+        .unwrap()
+        .clone();
+    duplicate.path = alias.join("settings.json");
+    duplicate.after = "{}\n".to_string();
+    prepared.edit.actions.push(duplicate);
+    let claude_before = read(&fixture.claude());
+    let codex_before = read(&fixture.codex());
+
+    let error = allowctl_policy::apply(&fixture.ctx, &fixture.store, &prepared).unwrap_err();
+    assert!(matches!(error, Error::Policy { .. }), "{error}");
+    assert!(
+        error.to_string().contains("two edits to one file"),
+        "{error}"
+    );
+    assert_eq!(read(&fixture.claude()), claude_before);
+    assert_eq!(read(&fixture.codex()), codex_before);
+    assert!(fixture.store.latest_receipt().unwrap().is_none());
+}

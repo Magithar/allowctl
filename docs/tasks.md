@@ -2,7 +2,7 @@
 
 Roadmap for a free, open-source launch. This file is the source of truth for task status; `docs/implementation-plan.md` records the implementation rationale.
 
-Last reconciled: 2026-10-25
+Last reconciled: 2026-10-25 (after the first release test run)
 
 ## Strategy
 
@@ -18,7 +18,7 @@ Scope rules for every release:
 | Release | Goal | Status |
 | --- | --- | --- |
 | Baseline | P0 security core (tasks 001–032) | Done |
-| v0.1 | Public developer preview: installable, documented, safe | 10/15 |
+| v0.1 | Public developer preview: installable, documented, safe | 14/17 |
 | v0.2 | Broader free integrations | 0/7 |
 | v1.0 | Stable free release | 0/5 |
 | Backlog | Advanced and potential Pro work | Deferred until demand |
@@ -39,23 +39,29 @@ P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths
 ### Stabilize
 
 - [x] **A01 — Commit final baseline changes.** Including `serde_json` `preserve_order`, so rewritten settings keep their key order.
-- [ ] **A02 — Finalize PR #2.** Pushed and CI green; needs review.
-- [ ] **A03 — Review and merge PR #2.** Also required before `release.yml` can be started by hand.
+- [x] **A02 — Finalize PR #2.** CI green.
+- [x] **A03 — Review and merge PR #2.** Merged with the release pipeline (#3).
 - [x] **A04 — Compatibility matrix.** README "Compatibility" section: tested agent versions, evidence, platforms.
 - [x] **A05 — Document open INCOMPLETE and security limits.** README limitations and compatibility notes, `docs/threat-model.md`, `docs/p0-audit.md`.
 - [x] **A06 — Check history and release files for secrets.** Only fake test values were found.
+- [x] **A07 — Edit each configuration file once, whatever path names it.** Found by B06: with HOME reached through a symbolic link (macOS `/var` → `/private/var`) and the working directory at HOME, the user and project Claude settings were one file, planned as two edits, and the second replaced the first. `verify` reported FAIL, so there was no false PASS. Config sources are now deduplicated by file identity in all three adapters, and planning and apply refuse two edits to one file.
 
 ### Distribute
 
 - [x] **B01 — CLI help, exit codes, examples.**
-- [x] **B02 — macOS arm64 and x64 release builds.** Defined in `release.yml`; not yet run.
-- [x] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Linux targets are now static musl binaries, checked by the release workflow. The arm64 build passed scan → off → verify → restore on Ubuntu 20.04, Debian 11, and Alpine 3.20; x64 is checked on the release runner.
+- [x] **B02 — macOS arm64 and x64 release builds.** Built by the first release test run.
+- [x] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Linux targets are now static musl binaries, checked by the release workflow. The arm64 build passed scan → off → verify → restore on Ubuntu 20.04, Debian 11, and Alpine 3.20; The release test run confirmed both builds static, and both passed the B06 checks.
 - [x] **B05 — npm wrapper over platform binaries.** No install scripts, enforced in CI. LICENSE included in tarballs.
-- [ ] **B06 — Verify first-time installs in clean environments.** npm and source installs on macOS and Linux, then `scan`, `off`, `verify`, `restore`.
+- [x] **B06 — Verify first-time installs in clean environments.** Release test run [40196039664](https://github.com/Magithar/allowctl/actions/runs/40196039664) (2026-10-25, `publish` unchecked), all checksums verified. Each install ran `--version`, `scan`, `off --dry-run` (no write), `off` without `--yes` (exit 2), `off --yes`, `verify` (PASS), `restore` (byte-identical), and `completions` in an isolated home:
+  - Archives, x64 and arm64, on Ubuntu 20.04, Debian 11, and Alpine 3.20: pass.
+  - `npm install -g` from the tarballs on Node 18 (Debian 11, arm64) and Node 22 (Alpine, x64): pass. Project install with `npx`: pass; without the platform package the wrapper exits 1 with instructions.
+  - macOS archives, arm64 and x86_64 under Rosetta: pass after A07.
+  - Not covered: Windows (built, not run), installing from the npm registry (B09), and Gatekeeper on browser downloads (D02).
 - [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. Not yet run. Attestations require the repository to be public.
 - [x] **B08 — Tags, versioning, and CHANGELOG.** `CHANGELOG.md` added; CI and the release workflow fail if it has no section for the workspace version; release jobs check that the tag matches the version. Tagging `v0.1.0` is part of shipping.
 - [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
 - [ ] **D01 — Make the repository public and add SECURITY.md.** Owner decision on timing.
+- [ ] **D02 — Document macOS Gatekeeper for archive downloads.** The macOS binaries are not Developer ID signed, so a browser download is likely to be blocked; npm, `curl`, and `gh` downloads are not. Document the workaround, or add signing and notarization later.
 
 Not required for v0.1:
 

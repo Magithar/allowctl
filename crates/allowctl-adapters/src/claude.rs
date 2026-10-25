@@ -86,7 +86,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     // drop-ins. Claude Code applies the first source that carries a policy key,
     // so reading all of them can only over-report, never miss access.
     for managed in managed_settings_paths(ctx) {
-        if seen.insert(managed.clone()) {
+        if seen.insert(fsutil::file_identity(&managed)) {
             specs.push(SourceSpec {
                 path: managed,
                 scope: Scope::Managed,
@@ -98,7 +98,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     }
 
     let user = ctx.claude_user_settings();
-    if seen.insert(user.clone()) {
+    if seen.insert(fsutil::file_identity(&user)) {
         specs.push(SourceSpec {
             path: user,
             scope: Scope::User,
@@ -116,9 +116,9 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     let real_user_settings = ctx.home.join(".claude").join("settings.json");
     let project = ctx.cwd.join(".claude").join("settings.json");
     if project.exists()
-        && project != ctx.claude_user_settings()
-        && project != real_user_settings
-        && seen.insert(project.clone())
+        && !fsutil::same_file(&project, &ctx.claude_user_settings())
+        && !fsutil::same_file(&project, &real_user_settings)
+        && seen.insert(fsutil::file_identity(&project))
     {
         specs.push(SourceSpec {
             path: project,
@@ -129,7 +129,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
         });
     }
     for project_local in project_local_settings(ctx) {
-        if project_local.exists() && seen.insert(project_local.clone()) {
+        if project_local.exists() && seen.insert(fsutil::file_identity(&project_local)) {
             specs.push(SourceSpec {
                 path: project_local,
                 scope: Scope::ProjectLocal,
@@ -143,7 +143,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
     let mut state_files = vec![ctx.claude_json.clone()];
     state_files.push(ctx.claude_dir.join(".claude.json"));
     for state_file in state_files {
-        if !state_file.exists() || !seen.insert(state_file.clone()) {
+        if !state_file.exists() || !seen.insert(fsutil::file_identity(&state_file)) {
             continue;
         }
         specs.push(SourceSpec {
@@ -159,7 +159,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
 
     if let Some(dir) = &ctx.claude_managed_dir {
         let managed_mcp = dir.join("managed-mcp.json");
-        if managed_mcp.exists() && seen.insert(managed_mcp.clone()) {
+        if managed_mcp.exists() && seen.insert(fsutil::file_identity(&managed_mcp)) {
             specs.push(SourceSpec {
                 path: managed_mcp,
                 scope: Scope::Managed,
@@ -172,7 +172,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
 
     for ancestor in ctx.project_ancestors().into_iter().rev() {
         let mcp = ancestor.join(".mcp.json");
-        if mcp.exists() && seen.insert(mcp.clone()) {
+        if mcp.exists() && seen.insert(fsutil::file_identity(&mcp)) {
             specs.push(SourceSpec {
                 path: mcp,
                 scope: Scope::Project,

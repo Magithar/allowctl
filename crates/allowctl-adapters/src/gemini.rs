@@ -284,7 +284,11 @@ fn scan_gemini(ctx: &DiscoveryContext) -> Result<AgentScan> {
     let folder_trust_enabled = settings
         .get("folderTrust")
         .is_none_or(|value| value != "false");
+    // Started from the home directory, the workspace settings file is the user
+    // settings file, which Gemini loads once and which is already scanned above.
     let project_settings = ctx.cwd.join(".gemini").join("settings.json");
+    let project_settings_exists = project_settings.exists()
+        && !fsutil::same_file(&project_settings, &ctx.gemini_user_settings());
     let folder_trusted = if folder_trust_enabled {
         trust_status(ctx, &trust_map, &mut warnings)
     } else {
@@ -301,12 +305,12 @@ fn scan_gemini(ctx: &DiscoveryContext) -> Result<AgentScan> {
             .bypassing_policy(),
         );
     }
-    if project_settings.exists() && folder_trust_enabled && folder_trusted != Some(true) {
+    if project_settings_exists && folder_trust_enabled && folder_trusted != Some(true) {
         warnings.push(format!(
             "skipped {} because the current folder is not trusted",
             project_settings.display()
         ));
-    } else if project_settings.exists() {
+    } else if project_settings_exists {
         let source = ctx.source(
             AgentId::GeminiCli,
             project_settings.clone(),
@@ -350,7 +354,7 @@ fn scan_gemini(ctx: &DiscoveryContext) -> Result<AgentScan> {
         push_unique_source(&mut sources, source);
     }
 
-    if folder_trust_enabled && !trust_file_seen && project_settings.exists() {
+    if folder_trust_enabled && !trust_file_seen && project_settings_exists {
         unknown_access.push(UnknownAccess::new(
             "Gemini folder trust state",
             Some(ctx.gemini_trusted_folders.clone()),

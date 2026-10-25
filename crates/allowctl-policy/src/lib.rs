@@ -119,19 +119,7 @@ pub fn build_plan(
         if plan.has_changes() {
             merged.agents.push(scan.agent);
         }
-        for action in plan.actions {
-            if merged
-                .actions
-                .iter()
-                .any(|existing| existing.path == action.path)
-            {
-                return Err(Error::policy(format!(
-                    "two adapters attempted to edit {}",
-                    action.path.display()
-                )));
-            }
-            merged.actions.push(action);
-        }
+        merged.actions.extend(plan.actions);
         merged.checks.extend(plan.checks);
         for warning in plan.warnings {
             merged.warnings.push(format!("[{label}] {warning}"));
@@ -143,6 +131,8 @@ pub fn build_plan(
             merged.already_compliant = false;
         }
     }
+
+    ensure_distinct_targets(&merged.actions)?;
 
     if installed == 0 {
         merged.already_compliant = false;
@@ -226,6 +216,7 @@ pub fn apply(
     for action in &edit.actions {
         validate_action_path(&action.path)?;
     }
+    ensure_distinct_targets(&edit.actions)?;
 
     let paths: Vec<PathBuf> = edit
         .actions
@@ -1201,6 +1192,26 @@ fn gemini_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Po
             .controllable(rule.controllable),
         );
     }
+}
+
+/// Each edit is computed from a file's original bytes, so a second edit to the
+/// same file would silently replace the first. Paths are compared by file
+/// identity because one file can be reached by two spellings, for example
+/// `/var` and `/private/var` on macOS.
+fn ensure_distinct_targets(actions: &[allowctl_core::models::FileAction]) -> Result<()> {
+    for (index, action) in actions.iter().enumerate() {
+        if let Some(earlier) = actions[..index]
+            .iter()
+            .find(|earlier| fsutil::same_file(&earlier.path, &action.path))
+        {
+            return Err(Error::policy(format!(
+                "refusing to apply two edits to one file: {} and {}",
+                earlier.path.display(),
+                action.path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_action_path(path: &Path) -> Result<()> {
