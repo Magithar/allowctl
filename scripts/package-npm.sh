@@ -26,8 +26,8 @@ for target in "${targets[@]}"; do
   case "$target" in
     aarch64-apple-darwin) platform="darwin-arm64" ;;
     x86_64-apple-darwin) platform="darwin-x64" ;;
-    aarch64-unknown-linux-gnu) platform="linux-arm64" ;;
-    x86_64-unknown-linux-gnu) platform="linux-x64" ;;
+    aarch64-unknown-linux-musl | aarch64-unknown-linux-gnu) platform="linux-arm64" ;;
+    x86_64-unknown-linux-musl | x86_64-unknown-linux-gnu) platform="linux-x64" ;;
     aarch64-pc-windows-msvc) platform="win32-arm64" ;;
     x86_64-pc-windows-msvc) platform="win32-x64" ;;
     *)

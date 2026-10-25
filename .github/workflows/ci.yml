@@ -78,6 +78,8 @@ jobs:
       - run: npm test --prefix packages/npm
       - run: node scripts/sync-npm-version.mjs --check
       - run: node scripts/validate-skills.mjs
+      - name: CHANGELOG has a section for the workspace version
+        run: node scripts/release-notes.mjs "$(node -p 'require("./packages/npm/package.json").version')" > /dev/null
       - name: Package contents contain no install scripts
         run: |
           for manifest in packages/npm/package.json packages/npm/platforms/*/package.json; do
