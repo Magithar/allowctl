@@ -1580,3 +1580,76 @@ fn gemini_revoke_denies_the_selected_server_without_changing_approval_mode() {
         .any(|rule| { rule["display"] == "mcp_github_search" && rule["effective"] == false }));
     assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
 }
+
+fn markdown_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read skills dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            markdown_files(&path, files);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            files.push(path);
+        }
+    }
+}
+
+/// Every `allowctl <command> --flag` in the shipped Agent Skill must exist, so
+/// an agent following the skill never runs a command the CLI rejects.
+#[test]
+fn skill_commands_use_existing_flags() {
+    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut files = Vec::new();
+    markdown_files(&skills, &mut files);
+    assert!(!files.is_empty());
+
+    let fixture = Fixture::new();
+    let mut help: std::collections::HashMap<String, String> = Default::default();
+    let mut checked = 0;
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        let mut in_fence = false;
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            // Commands live in fenced blocks or inline code spans, not prose.
+            let usages: Vec<&str> = if in_fence {
+                vec![line]
+            } else {
+                line.split('`').skip(1).step_by(2).collect()
+            };
+            for usage in usages {
+                let Some(rest) = usage.trim().strip_prefix("allowctl ") else {
+                    continue;
+                };
+                let mut words = rest.split_whitespace();
+                let Some(command) = words.next().filter(|word| !word.starts_with('-')) else {
+                    continue;
+                };
+                let command = command.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+                let text = help.entry(command.to_string()).or_insert_with(|| {
+                    let output = fixture.run(&[command, "--help"]);
+                    assert!(
+                        output.status.success(),
+                        "{}: unknown command `allowctl {command}`",
+                        file.display()
+                    );
+                    String::from_utf8_lossy(&output.stdout).into_owned()
+                });
+                let flags = words.flat_map(|word| {
+                    word.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
+                        .filter(|part| part.starts_with("--") && part.len() > 2)
+                });
+                for flag in flags {
+                    assert!(
+                        text.contains(&format!("{flag} ")) || text.contains(&format!("{flag}\n")),
+                        "{}: `allowctl {command}` has no {flag}",
+                        file.display()
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 10, "only {checked} flags checked");
+}

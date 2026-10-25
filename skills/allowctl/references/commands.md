@@ -170,8 +170,7 @@ allowctl readonly --agent claude --yes --json
 # 5. Verify
 allowctl verify --agent claude --json
 
-# 6. Undo only on request, using the recorded snapshot ID
-allowctl restore --snapshot <snapshot-id> --dry-run --json
+# 6. Undo only on request, using the recorded snapshot ID (restore has no dry run)
 allowctl restore --snapshot <snapshot-id> --yes --json
 ```
 

@@ -140,8 +140,12 @@ restore command, but do not run it without a new explicit request.
 Restoring re-enables previously revoked access. Do this only when the user explicitly
 asks to undo a specific change.
 
+`restore` has no dry run. Before asking for approval, tell the user which snapshot
+will be restored and which files it rewrites, using the apply output that recorded
+it. Restore puts back the exact prior bytes of those files and refuses if any of them
+changed after the apply.
+
 ```sh
-allowctl restore --snapshot <id> --dry-run
 allowctl restore --snapshot <id> --yes
 ```
 
