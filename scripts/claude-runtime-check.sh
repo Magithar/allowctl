@@ -14,13 +14,13 @@
 #   a token from `claude setup-token`, which uses your Claude plan's usage limits
 #   with no separate API billing (preferred). When none is exported, the script
 #   uses a token copied to the clipboard (and then clears the clipboard), or
-#   offers a browser sign-in of the throwaway home (`claude auth login`, signed
-#   out on exit), or asks for a token with hidden input. Nothing is kept. Or export
+#   runs `claude setup-token` for you and reads the token from its output, or
+#   asks for it with hidden input. The token is kept only for this run. Or export
 #   CLAUDE_CODE_OAUTH_TOKEN, or a dedicated, low-limit ANTHROPIC_API_KEY.
 #
 # Usage:
 #   scripts/claude-runtime-check.sh --approve-api-calls [path/to/allowctl]
-#                             # offers a browser sign-in for the test only
+#                             # offers to run `claude setup-token` and read its token
 #   CLAUDE_CHECK_MODEL=claude-sonnet-5-5 scripts/claude-runtime-check.sh --approve-api-calls
 #   scripts/claude-runtime-check.sh --print     # show the commands, call nothing
 set -euo pipefail
@@ -52,16 +52,7 @@ fi
 allowctl="$(cd "$(dirname "$allowctl")" && pwd)/$(basename "$allowctl")"
 root="$(mktemp -d)"
 chmod 700 "$root"
-signed_in=0
-cleanup() {
-  if [[ "$signed_in" == 1 ]]; then
-    isolated claude auth logout >/dev/null 2>&1 &&
-      echo "Signed the test home out of Claude." ||
-      echo "Warning: could not sign the test home out; run 'claude auth logout' with CLAUDE_CONFIG_DIR=$home/.claude" >&2
-  fi
-  rm -rf "$root"
-}
-trap cleanup EXIT
+trap 'rm -rf "$root"' EXIT
 
 # Prints the clipboard with all whitespace removed, but only when it holds a
 # Claude token (sk-ant-...), so unrelated clipboard text is never sent.
@@ -78,6 +69,47 @@ clipboard_token() {
   if [[ "$text" == sk-ant-* ]] && confirm "Use the Claude token on the clipboard (${#text} characters)?"; then
     printf '%s' "$text"
   fi
+}
+
+# Runs `claude setup-token` in a recorded terminal, so its browser sign-in works
+# as usual, and prints the token found in the recording. Only a complete
+# Claude plan token is printed; anything else falls back to copy or paste. The
+# recording is owner-only inside $root and deleted as soon as it is read.
+setup_token_from_output() {
+  command -v script >/dev/null || return 0
+  local transcript="$root/setup-token.log"
+  (umask 077 && : >"$transcript")
+  if [[ "$(uname)" == Darwin ]]; then
+    script -q "$transcript" claude setup-token >&2 || true
+  else
+    script -q -c "claude setup-token" "$transcript" >&2 || true
+  fi
+  python3 -I - "$transcript" <<'PY' || true
+import re, sys
+raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+# Terminal control sequences (colors, cursor moves, titles) and carriage returns.
+text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]", "", raw)
+text = text.replace("\r", "")
+borders = " \t\u2502\u2503\u2551|\u256d\u256e\u2570\u256f\u2500\u2501"
+lines = [line.strip(borders) for line in text.split("\n")]
+piece = re.compile(r"[A-Za-z0-9_-]+")
+found = []
+for index, line in enumerate(lines):
+    for match in re.finditer(r"sk-ant-oat01-[A-Za-z0-9_-]+", line):
+        token = match.group(0)
+        # A wrapped token continues on the next lines, which hold only token
+        # characters; a blank line or any other text ends it.
+        if match.end() == len(line):
+            for following in lines[index + 1:]:
+                if not piece.fullmatch(following):
+                    break
+                token += following
+        found.append(token)
+complete = [t for t in found if 90 <= len(t) <= 160]
+if complete:
+    print(complete[-1])
+PY
+  rm -f "$transcript"
 }
 
 clear_clipboard() {
@@ -112,7 +144,6 @@ confirm() { # $1 question; default yes
 # token in Claude Code, so when both are exported only the token is passed and
 # usage stays on the plan.
 credential=()
-browser_login=0
 if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
   credential=(CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN")
   auth="Claude plan token (CLAUDE_CODE_OAUTH_TOKEN)"
@@ -120,17 +151,33 @@ elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
   credential=(ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY")
   auth="API key (ANTHROPIC_API_KEY)"
 elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
-  # Preferred: sign the throwaway test home in through the browser, like a
-  # normal login; it is signed out again on exit. Otherwise a token copied to
-  # the clipboard (joined if the terminal wrapped it), or one pasted at a
-  # hidden prompt. A token lives only in this process and its children.
+  # A token copied to the clipboard; else `claude setup-token`, run here with
+  # its token read from the output; else a hidden prompt. Wrapped tokens are
+  # joined. The token lives only in this process and its children. (A browser
+  # sign-in of the test home cannot work on macOS: Claude Code saves logins to
+  # the keychain, and the throwaway HOME has none.)
   token="$(clipboard_token)"
   if [[ -n "$token" ]]; then
     source_label="clipboard"
-  elif confirm "Sign in with your browser for this test only (claude auth login)?"; then
-    browser_login=1
-    auth="browser sign-in (test home only; signed out on exit)"
-  else
+  elif confirm "Run 'claude setup-token' now and read its token automatically?"; then
+    token="$(setup_token_from_output)"
+    if [[ -n "$token" ]]; then
+      source_label="read from claude setup-token"
+    else
+      echo "Could not read a complete token from the output." >&2
+      read -rs -p "Copy the token (Cmd+C), then press Enter, or paste it here (input hidden): " first </dev/tty || true
+      echo
+      token="$(clipboard_token)"
+      if [[ -n "$token" ]]; then
+        source_label="clipboard"
+      else
+        token="$(read_continued "${first:-}")"
+        source_label="entered at prompt"
+      fi
+      unset first
+    fi
+  fi
+  if [[ -z "$token" ]]; then
     first=""
     IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " first || true
     echo
@@ -138,9 +185,7 @@ elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
     unset first
     source_label="entered at prompt"
   fi
-  if [[ "$browser_login" == 1 ]]; then
-    :
-  elif [[ -n "$token" ]]; then
+  if [[ -n "$token" ]]; then
     credential=(CLAUDE_CODE_OAUTH_TOKEN="$token")
     auth="Claude plan token ($source_label, ${#token} characters)"
     if [[ "$source_label" == "clipboard" ]] && clear_clipboard; then
@@ -154,8 +199,8 @@ else
   auth="none"
 fi
 if [[ "$mode" == "--approve-api-calls" && "$auth" == "none" ]]; then
-  echo "Token missing: no sign-in or token was given. Rerun and choose browser sign-in, or" >&2
-  echo "copy a token from 'claude setup-token', or export CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY" >&2
+  echo "Token missing: no token was given. Rerun and let it run 'claude setup-token', or copy" >&2
+  echo "a token to the clipboard, or export CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY first" >&2
   exit 64
 fi
 
@@ -181,15 +226,6 @@ isolated() {
     ${credential[@]+"${credential[@]}"} \
     "$@"
 }
-
-if [[ "$browser_login" == 1 ]]; then
-  signed_in=1
-  isolated TERM="${TERM:-xterm-256color}" claude auth login --claudeai || true
-  if ! isolated claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; then
-    echo "Token missing: browser sign-in did not complete, so nothing was tested." >&2
-    exit 64
-  fi
-fi
 
 claude_run() { # $1 label, remaining args extra flags
   local label="$1"
