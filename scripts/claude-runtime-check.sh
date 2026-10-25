@@ -13,9 +13,12 @@
 # and one credential (never paste either into a chat):
 #   a token from `claude setup-token`, which uses your Claude plan's usage limits
 #   with no separate API billing (preferred). When none is exported, the script
-#   uses a token copied to the clipboard (and then clears the clipboard), or
-#   runs `claude setup-token` for you and reads the token from its output, or
-#   asks for it with hidden input. The token is kept only for this run. Or export
+#   reuses the token it saved on an earlier run; otherwise it runs
+#   `claude setup-token` for you (one browser sign-in) and reads the token from
+#   its output, falling back to a token on the clipboard or a hidden prompt.
+#   A new token is saved, after Claude accepts it, in a keychain item owned by
+#   this script (macOS) or a 0600 file (elsewhere), so later runs need no
+#   sign-in. A saved token that Claude rejects is replaced automatically. Or export
 #   CLAUDE_CODE_OAUTH_TOKEN, or a dedicated, low-limit ANTHROPIC_API_KEY.
 #
 # Usage:
@@ -23,6 +26,7 @@
 #                             # offers to run `claude setup-token` and read its token
 #   CLAUDE_CHECK_MODEL=claude-sonnet-5-5 scripts/claude-runtime-check.sh --approve-api-calls
 #   scripts/claude-runtime-check.sh --print     # show the commands, call nothing
+#   scripts/claude-runtime-check.sh --forget-token  # delete the saved token
 set -euo pipefail
 
 MODEL="${CLAUDE_CHECK_MODEL:-claude-haiku-5-5}"
@@ -39,8 +43,49 @@ MAX_TURNS="4"
 mode="${1:-}"
 allowctl="${2:-$(cd "$(dirname "$0")/.." && pwd)/target/release/allowctl}"
 
+# The saved token: a keychain item owned by this script, read and written with
+# the real HOME before any isolated session starts, or a 0600 file off macOS.
+# It is separate from Claude Code's own login, which is never read.
+CACHE_SERVICE="allowctl-claude-runtime-check"
+CACHE_ACCOUNT="${USER:-$(id -un)}"
+CACHE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/allowctl/claude-runtime-check.token"
+
+cached_token() {
+  if [[ "$(uname)" == Darwin ]]; then
+    security find-generic-password -a "$CACHE_ACCOUNT" -s "$CACHE_SERVICE" -w 2>/dev/null || true
+  elif [[ -f "$CACHE_FILE" ]]; then
+    tr -d '[:space:]' <"$CACHE_FILE"
+  fi
+}
+
+cache_token() { # $1 token; sent on stdin, never as a command-line argument
+  if [[ "$(uname)" == Darwin ]]; then
+    printf 'add-generic-password -U -a %s -s %s -w %s\n' "$CACHE_ACCOUNT" "$CACHE_SERVICE" "$1" |
+      security -i >/dev/null 2>&1
+  else
+    (umask 077 && mkdir -p "$(dirname "$CACHE_FILE")" && printf '%s' "$1" >"$CACHE_FILE")
+  fi
+}
+
+forget_token() {
+  if [[ "$(uname)" == Darwin ]]; then
+    security delete-generic-password -a "$CACHE_ACCOUNT" -s "$CACHE_SERVICE" >/dev/null 2>&1
+  else
+    rm -f "$CACHE_FILE"
+  fi
+}
+
+if [[ "$mode" == "--forget-token" ]]; then
+  if forget_token; then
+    echo "Deleted the saved token ($CACHE_SERVICE)."
+  else
+    echo "No saved token found."
+  fi
+  echo "The token itself stays valid until revoked in your Claude account settings."
+  exit 0
+fi
 if [[ "$mode" != "--approve-api-calls" && "$mode" != "--print" ]]; then
-  echo "refusing to run: pass --approve-api-calls (paid API calls) or --print" >&2
+  echo "refusing to run: pass --approve-api-calls (paid API calls), --print, or --forget-token" >&2
   exit 64
 fi
 # The sessions run from the test project, so a relative path is resolved here,
@@ -79,33 +124,30 @@ setup_token_from_output() {
   command -v script >/dev/null || return 0
   local transcript="$root/setup-token.log"
   (umask 077 && : >"$transcript")
+  # A 400-column terminal keeps the token on one row.
   if [[ "$(uname)" == Darwin ]]; then
-    script -q "$transcript" claude setup-token >&2 || true
+    script -q "$transcript" /bin/sh -c 'stty cols 400 2>/dev/null; exec claude setup-token' >&2 || true
   else
-    script -q -c "claude setup-token" "$transcript" >&2 || true
+    script -q -c 'stty cols 400 2>/dev/null; exec claude setup-token' "$transcript" >&2 || true
   fi
+  # Clear the screen and scrollback so the token is not left on display.
+  printf '\033[H\033[2J\033[3J' >&2
+  echo "Read the token from claude setup-token and cleared it from the screen." >&2
   python3 -I - "$transcript" <<'PY' || true
 import re, sys
 raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
-# Terminal control sequences (colors, cursor moves, titles) and carriage returns.
-text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]", "", raw)
-text = text.replace("\r", "")
-borders = " \t\u2502\u2503\u2551|\u256d\u256e\u2570\u256f\u2500\u2501"
-lines = [line.strip(borders) for line in text.split("\n")]
-piece = re.compile(r"[A-Za-z0-9_-]+")
-found = []
-for index, line in enumerate(lines):
-    for match in re.finditer(r"sk-ant-oat01-[A-Za-z0-9_-]+", line):
-        token = match.group(0)
-        # A wrapped token continues on the next lines, which hold only token
-        # characters; a blank line or any other text ends it.
-        if match.end() == len(line):
-            for following in lines[index + 1:]:
-                if not piece.fullmatch(following):
-                    break
-                token += following
-        found.append(token)
-complete = [t for t in found if 90 <= len(t) <= 160]
+# The CLI positions words with cursor moves instead of spaces, so every control
+# sequence becomes a space; deleting them would glue the next word to the token.
+control = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"             # CSI, including <, >, = and ? forms
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"   # OSC (titles, hyperlinks)
+    r"|\x1b[()*+][0-9A-Za-z]"              # character set selection
+    r"|\x1b[0-9=>A-Za-z]"                  # ESC 7, ESC 8, keypad modes, ...
+)
+text = control.sub(" ", raw)
+text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", text)
+found = re.findall(r"(?<![A-Za-z0-9_-])sk-ant-oat01-[A-Za-z0-9_-]+(?![A-Za-z0-9_-])", text)
+complete = [token for token in found if 90 <= len(token) <= 160]
 if complete:
     print(complete[-1])
 PY
@@ -140,10 +182,57 @@ confirm() { # $1 question; default yes
   [[ -z "$answer" || "$answer" == [Yy]* ]]
 }
 
+# Sets $token and $token_source to a new token: from `claude setup-token`
+# (read from its output), else the clipboard, else a hidden prompt. A browser
+# sign-in of the test home is not an option on macOS: Claude Code saves logins
+# to the keychain, and the throwaway HOME has none.
+acquire_new_token() {
+  token="$(clipboard_token)"
+  token_source="clipboard"
+  if [[ -z "$token" ]] && confirm "Run 'claude setup-token' now (one browser sign-in) and read its token?"; then
+    token="$(setup_token_from_output)"
+    token_source="claude setup-token"
+    if [[ -z "$token" ]]; then
+      echo "Could not read a complete token from the output." >&2
+      local first=""
+      read -rs -p "Copy the token (Cmd+C), then press Enter, or paste it here (input hidden): " first </dev/tty || true
+      echo
+      token="$(clipboard_token)"
+      token_source="clipboard"
+      if [[ -z "$token" ]]; then
+        token="$(read_continued "$first")"
+        token_source="entered at prompt"
+      fi
+    fi
+  fi
+  if [[ -z "$token" ]]; then
+    local first=""
+    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " first || true
+    echo
+    token="$(read_continued "$first")"
+    token_source="entered at prompt"
+  fi
+  if [[ "$token_source" == "clipboard" && -n "$token" ]]; then
+    clear_clipboard || true
+  fi
+}
+
+set_token_credential() {
+  if [[ -n "$token" ]]; then
+    credential=(CLAUDE_CODE_OAUTH_TOKEN="$token")
+    auth="Claude plan token ($token_source, ${#token} characters)"
+  else
+    credential=()
+    auth="none"
+  fi
+}
+
 # Exactly one credential reaches the session. An API key outranks an OAuth
 # token in Claude Code, so when both are exported only the token is passed and
 # usage stays on the plan.
 credential=()
+token=""
+token_source="environment"
 if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
   credential=(CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN")
   auth="Claude plan token (CLAUDE_CODE_OAUTH_TOKEN)"
@@ -151,50 +240,13 @@ elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
   credential=(ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY")
   auth="API key (ANTHROPIC_API_KEY)"
 elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
-  # A token copied to the clipboard; else `claude setup-token`, run here with
-  # its token read from the output; else a hidden prompt. Wrapped tokens are
-  # joined. The token lives only in this process and its children. (A browser
-  # sign-in of the test home cannot work on macOS: Claude Code saves logins to
-  # the keychain, and the throwaway HOME has none.)
-  token="$(clipboard_token)"
+  token="$(cached_token)"
   if [[ -n "$token" ]]; then
-    source_label="clipboard"
-  elif confirm "Run 'claude setup-token' now and read its token automatically?"; then
-    token="$(setup_token_from_output)"
-    if [[ -n "$token" ]]; then
-      source_label="read from claude setup-token"
-    else
-      echo "Could not read a complete token from the output." >&2
-      read -rs -p "Copy the token (Cmd+C), then press Enter, or paste it here (input hidden): " first </dev/tty || true
-      echo
-      token="$(clipboard_token)"
-      if [[ -n "$token" ]]; then
-        source_label="clipboard"
-      else
-        token="$(read_continued "${first:-}")"
-        source_label="entered at prompt"
-      fi
-      unset first
-    fi
-  fi
-  if [[ -z "$token" ]]; then
-    first=""
-    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " first || true
-    echo
-    token="$(read_continued "$first")"
-    unset first
-    source_label="entered at prompt"
-  fi
-  if [[ -n "$token" ]]; then
-    credential=(CLAUDE_CODE_OAUTH_TOKEN="$token")
-    auth="Claude plan token ($source_label, ${#token} characters)"
-    if [[ "$source_label" == "clipboard" ]] && clear_clipboard; then
-      auth="$auth; clipboard cleared"
-    fi
+    token_source="saved"
   else
-    auth="none"
+    acquire_new_token
   fi
-  unset token
+  set_token_credential
 else
   auth="none"
 fi
@@ -276,6 +328,7 @@ if data.get("is_error") or data.get("subtype", "success") != "success":
 PY
 }
 
+
 files() { # $1 label -> which of the two marker files exist
   local out=""
   [[ -e "$project/$1-write.txt" ]] && out+="write "
@@ -283,9 +336,50 @@ files() { # $1 label -> which of the two marker files exist
   echo "${out:-none}"
 }
 
+# Claude must authenticate with the credential given, not with something else
+# (claude auth status reads local state only and makes no model call).
+preflight() {
+  local expected method
+  case "${credential[0]:-}" in
+    CLAUDE_CODE_OAUTH_TOKEN=*) expected="oauth_token" ;;
+    ANTHROPIC_API_KEY=*) expected="api_key" ;;
+    *) return 0 ;;
+  esac
+  method="$(isolated claude auth status --json 2>/dev/null |
+    python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("authMethod", "unknown"))' 2>/dev/null || echo unknown)"
+  if [[ "$method" != "$expected" ]]; then
+    echo "Preflight failed: Claude would authenticate with '$method', not the given $expected; nothing was tested." >&2
+    exit 64
+  fi
+  echo "preflight: Claude will authenticate with $method"
+}
+
 echo "isolated root: $root"
 echo "model: $MODEL; credential: $auth"
+[[ "$mode" == "--print" ]] || preflight
 claude_run control
+if [[ "$mode" != "--print" && -e "$root/control.token-error" && "$token_source" == "saved" ]]; then
+  echo "The saved token was rejected; deleting it and creating a new one."
+  forget_token || true
+  acquire_new_token
+  set_token_credential
+  if [[ "$auth" == "none" ]]; then
+    echo "Token missing: no new token was given, so nothing was tested." >&2
+    exit 64
+  fi
+  echo "credential: $auth"
+  rm -f "$root/control.token-error" "$project"/control-*.txt
+  preflight
+  claude_run control
+fi
+if [[ "$mode" != "--print" && "$(files control)" == "write bash" && -n "$token" && "$token_source" != "saved" ]]; then
+  if cache_token "$token"; then
+    echo "Saved the token for later runs ($CACHE_SERVICE; delete with --forget-token)."
+  else
+    echo "Warning: could not save the token; the next run will ask again." >&2
+  fi
+fi
+unset token
 if [[ "$mode" == "--print" ]]; then
   echo "(cd project && isolated $allowctl readonly --agent claude --yes)"
   claude_run readonly
@@ -300,7 +394,7 @@ if [[ "$(files control)" != "write bash" ]]; then
   # (for example, a revoked or mistyped token), so stop here.
   if [[ -e "$root/control.token-error" ]]; then
     echo "Token error: Claude rejected the token, so nothing was tested."
-    echo "Check that the whole token was pasted, or run 'claude setup-token' for a new one."
+    echo "Rerun to create a new token, or check that the whole token was pasted."
   else
     echo "control run did not write; result inconclusive. Check the session error above."
   fi
