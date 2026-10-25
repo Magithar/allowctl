@@ -43,6 +43,13 @@ if [[ "$mode" != "--approve-api-calls" && "$mode" != "--print" ]]; then
   echo "refusing to run: pass --approve-api-calls (paid API calls) or --print" >&2
   exit 64
 fi
+# The sessions run from the test project, so a relative path is resolved here,
+# and a missing binary stops the check before any Claude session starts.
+if [[ ! -x "$allowctl" ]]; then
+  echo "allowctl binary not found or not executable: $allowctl (run cargo build --release)" >&2
+  exit 66
+fi
+allowctl="$(cd "$(dirname "$allowctl")" && pwd)/$(basename "$allowctl")"
 root="$(mktemp -d)"
 chmod 700 "$root"
 trap 'rm -rf "$root"' EXIT
