@@ -1,104 +1,103 @@
 # Allowctl task tracker
 
-Active checklist for the 53-task product plan. This file is the source of truth for task status; `docs/implementation-plan.md` records the implementation rationale.
+Roadmap for a free, open-source launch. This file is the source of truth for task status; `docs/implementation-plan.md` records the implementation rationale.
 
-Last reconciled: 2026-10-21
+Last reconciled: 2026-10-25
 
-**Progress: 28/53 done · 25 pending**
+## Strategy
 
-| Phase | Scope | Status |
+Ship allowctl v0.1 as a free, local CLI. Get developers using it, collect feedback, and let real usage decide what comes next. Distribution, usability, and documentation come before new capabilities.
+
+Scope rules for every release:
+
+- Everything runs locally. No login, account, API key, or network access.
+- No billing, licensing enforcement, cloud accounts, or usage telemetry.
+- Basic permission control and security correctness stay free.
+- Security requirements are unchanged: accurate verification, no false PASS, explicit coverage limits, safe restore, and a clear line between editing agent configuration and independent enforcement.
+
+| Release | Goal | Status |
 | --- | --- | --- |
-| 1 | Foundation and permission discovery (P0) | 12/12 |
-| 2 | Permission lockdown and recovery (P0) | 12/12 |
-| 3 | Integrations and publishing (P1) | 4/11 |
-| 4 | Task-based dynamic permissions (P1) | 0/10 |
-| 5 | Continuous security (P2) | 0/8 |
+| Baseline | P0 security core (tasks 001–032) | Done |
+| v0.1 | Public developer preview: installable, documented, safe | 7/15 |
+| v0.2 | Broader free integrations | 0/7 |
+| v1.0 | Stable free release | 0/5 |
+| Backlog | Advanced and potential Pro work | Deferred until demand |
 
-Phase 3–5 task titles are derived from the phase goals and the existing P1 backlog, because the source plan supplied counts but not individual titles. Adjust titles without changing the counts.
+## Baseline — completed
 
-## Phase 1 — Foundation and permission discovery
+P0 discovery, lockdown, and recovery for Claude Code and Codex (001–024), verified in `docs/p0-audit.md`. Added since then, on PR #2:
 
-P0 · Complete
+- **025** — Gemini CLI adapter (discovery, lockdown, verify, restore). Fixture-tested; shipped as preview.
+- **026** — MCP inventory (`allowctl mcp`), Claude MCP deny coverage, `disabledMcpjsonServers` enforcement.
+- **031** — npm wrapper, six platform packages, shell completions.
+- **032** — Agent Skill (`skills/allowctl/`) with read-only-by-default workflows.
 
-- [x] **001 — Initialize Rust workspace and CLI.**
-- [x] **002 — Define agent, permission, grant, source, and finding models.**
-- [x] **003 — Define versioned adapter interface.**
-- [x] **004 — Implement OS-specific configuration discovery.**
-- [x] **005 — Implement Claude Code settings and permissions reader.**
-- [x] **006 — Implement Codex settings and permissions reader.**
-- [x] **007 — Resolve permission precedence and overrides.**
-- [x] **008 — Discover configured MCP servers and tool permissions.**
-- [x] **009 — Build permission risk classification with evidence.**
-- [x] **010 — Implement `allowctl scan` and `allowctl status`.**
-- [x] **011 — Implement JSON and human-readable output.**
-- [x] **012 — Add parser, fixture, and discovery regression tests.**
+## v0.1 — Public developer preview
 
-## Phase 2 — Permission lockdown and recovery
+P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths, `scan`/`off`/`readonly`/`revoke`/`verify`/`restore`, documented coverage limits, and a tested rollback flow.
 
-P0 · Complete
+### Stabilize
 
-- [x] **013 — Define lockdown and read-only policy profiles.**
-- [x] **014 — Implement `allowctl off --dry-run`.**
-- [x] **015 — Snapshot existing configuration before changes.**
-- [x] **016 — Implement validated and atomic configuration edits.**
-- [x] **017 — Implement Claude Code supported restriction adapter.**
-- [x] **018 — Implement Codex supported restriction adapter.**
-- [x] **019 — Implement `allowctl off --all`.**
-- [x] **020 — Implement `allowctl readonly`.**
-- [x] **021 — Implement selected-grant revocation.**
-- [x] **022 — Implement `allowctl verify` and report incomplete coverage.**
-- [x] **023 — Implement snapshot restoration and conflict detection.**
-- [x] **024 — Test rollback, corruption, bypass, and repeated lockdown.**
+- [x] **A01 — Commit final baseline changes.** Including `serde_json` `preserve_order`, so rewritten settings keep their key order.
+- [ ] **A02 — Finalize PR #2.** Pushed and CI green; needs review.
+- [ ] **A03 — Review and merge PR #2.** Also required before `release.yml` can be started by hand.
+- [x] **A04 — Compatibility matrix.** README "Compatibility" section: tested agent versions, evidence, platforms.
+- [x] **A05 — Document open INCOMPLETE and security limits.** README limitations and compatibility notes, `docs/threat-model.md`, `docs/p0-audit.md`.
+- [x] **A06 — Check history and release files for secrets.** Only fake test values were found.
 
-## Phase 3 — Integrations and publishing
+### Distribute
 
-P1 · 4/11 complete
+- [x] **B01 — CLI help, exit codes, examples.**
+- [x] **B02 — macOS arm64 and x64 release builds.** Defined in `release.yml`; not yet run.
+- [ ] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Current builds on `ubuntu-latest` may not start on Ubuntu 22.04 or Debian 11; use an older build image or musl.
+- [x] **B05 — npm wrapper over platform binaries.** No install scripts, enforced in CI. LICENSE included in tarballs.
+- [ ] **B06 — Verify first-time installs in clean environments.** npm and source installs on macOS and Linux, then `scan`, `off`, `verify`, `restore`.
+- [ ] **B07 — GitHub Release with binaries and checksums.** `release.yml` produces npm tarballs and `SHA256SUMS` only; add archives, a GitHub Release, and build attestations.
+- [ ] **B08 — Tags, versioning, and CHANGELOG.** Tag/version check exists in the publish job; no tags or CHANGELOG yet.
+- [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
+- [ ] **D01 — Make the repository public and add SECURITY.md.** Owner decision on timing.
 
-- [x] **025 — Gemini CLI adapter (discovery, lockdown, verify, restore).** Added in `75fcb28`.
-- [x] **026 — MCP inventory and management**, including first-class `.mcp.json` handling. Added `allowctl mcp`, Claude MCP deny coverage, and `disabledMcpjsonServers` enforcement.
+Not required for v0.1:
+
+- **B04 — Windows test suite in CI.** Builds are produced; tests do not run on Windows yet.
+- **B10 — crates.io publish.** The `allowctl` name is free; requires publishing four crates in dependency order.
+
+## v0.2 — Broader free compatibility
+
+P1 · Prioritize issues reported by early users over this list.
+
 - [ ] **027 — Interactive grant picker.**
-- [ ] **028 — Claude `~/.claude.json` mutation behind explicit opt-in.**
 - [ ] **029 — Managed-policy conflict analysis and override reporting.**
-- [ ] **030 — Additional profile: preserve network, deny credential reads.**
-- [x] **031 — npm wrapper, packaged binaries, and shell completions.** Added `allowctl completions`, the `allowctl` npm wrapper with six platform packages, and `scripts/package-npm.sh`.
-- [x] **032 — Agent Skill for allowctl.** Added `skills/allowctl/` with read-only-by-default workflows, mutation approval rules, command and safety references, and `scripts/validate-skills.mjs`.
 - [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.**
-- [ ] **034 — Signed state manifests or optional secret encryption.**
-- [ ] **035 — Release automation plus integration and security test harness.** In progress: `.github/workflows/ci.yml` (fmt, clippy, tests on Linux and macOS, MSRV, Windows build, npm wrapper on Node 18 and 22, skill validation) and `.github/workflows/release.yml` (manual six-target build, npm tarballs with SHA256SUMS, approval-gated publish). Not yet run; no release has been published.
+- [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.**
+- [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
+- [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
+- [ ] **E04 — Usability fixes from first feedback.**
 
-## Phase 4 — Task-based dynamic permissions
+## v1.0 — Stable free release
 
-P1 · 0/10 complete
+- [ ] **F01 — Resolve significant compatibility issues reported by users.**
+- [ ] **F02 — Live regression checks against current agent versions.** Including a model-driven Codex session.
+- [ ] **F03 — Automated, repeatable release pipeline.** Builds, attestations, npm publish, changelog.
+- [ ] **F04 — Stable command semantics, JSON schema, and exit codes.**
+- [ ] **F05 — Complete documentation of security guarantees and limits.**
 
-- [ ] **036 — Define temporary-grant and task-scope model.**
-- [ ] **037 — Parse TTLs and calculate expiry.**
-- [ ] **038 — Persist grant state and audit records.**
-- [ ] **039 — Add adapter support for temporary grants.**
-- [ ] **040 — Reconcile expiry and revocation.**
-- [ ] **041 — Implement task-scoped permission lifecycle.**
-- [ ] **042 — Add gateway crate and trusted execution boundary.**
-- [ ] **043 — Enforce allow, deny, expired, and revoked decisions in the gateway.**
-- [ ] **044 — Add gateway audit, telemetry, and failure handling.**
-- [ ] **045 — Add dynamic-permission integration and adversarial tests.**
+## Deferred backlog
 
-## Phase 5 — Continuous security
+Not scheduled. Revisit after 30–60 days of public availability, based on what users ask for.
 
-P2 · 0/8 complete
+Advanced free features:
 
-- [ ] **046 — Add watch mode and scheduled scanning.**
-- [ ] **047 — Capture baselines and detect configuration drift.**
-- [ ] **048 — Add automated containment actions.**
-- [ ] **049 — Add alerts and notification integrations.**
-- [ ] **050 — Add risk-trend reporting and metrics.**
-- [ ] **051 — Generate policy recommendations from observed grants.**
-- [ ] **052 — Harden the long-running service and recovery path.**
-- [ ] **053 — Add continuous-security regression suite and release gate.**
+- **028** — Claude `~/.claude.json` mutation behind explicit opt-in.
+- **030** — Additional profile: preserve network, deny credential reads.
+- **034** — Signed state manifests or optional secret encryption.
+- **036–045** — Task-scoped and expiring grants, and an enforcement gateway.
+- **046–053** — Watch mode, drift detection, alerts, trend reporting, long-running service.
 
-## Recommended order
+Potential Pro, research only (no implementation, no release date):
 
-Per `docs/p0-audit.md`, continue P1 in this order:
-
-1. **035** — release automation.
+- Multi-machine auditing, scheduled enforcement, team governance, centralized reporting, dashboards.
+- Pursue only if users repeatedly ask for them. Basic permission control and security correctness are never paywalled.
 
 ## Open decisions
 
@@ -108,4 +107,4 @@ Per `docs/p0-audit.md`, continue P1 in this order:
 
 ## Maintenance
 
-Update this file in the same change that completes a task. Mark the checkbox, update the phase and total counts, and keep evidence in the commit message or linked documentation.
+Update this file in the same change that completes a task. Mark the checkbox, update the release counts, and keep evidence in the commit message or linked documentation.
