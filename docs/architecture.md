@@ -153,6 +153,8 @@ managed (100) > project-local (50) > project (40) > user-local (30) > user (20)
 
 Later sources override earlier scalar settings such as `defaultMode`. Permission rules from all sources remain visible, but a deny rule shadows matching allow/ask rules regardless of scope, mirroring the conservative interpretation of Claude's deny precedence.
 
+Claude MCP servers come from `~/.claude.json`, project `.mcp.json`, and organization-managed `managed-mcp.json`; definitions are never rewritten. `off` and `readonly` add a user-level `mcp__*` deny, and revoking one server adds `mcp__<server>__*` plus a `disabledMcpjsonServers` entry for project `.mcp.json` servers so Claude Code does not start them. `allowctl mcp` reports servers as enabled, disabled, or blocked. Organization-managed MCP servers remain residual because their definitions cannot be disabled locally.
+
 Codex user config establishes project trust. A project `.codex/config.toml` is loaded only if that project is trusted in the user config. User and trusted project settings are merged by precedence for effective approval, sandbox, and network values.
 
 Gemini CLI policy is layered by tier:
@@ -164,6 +166,10 @@ admin policy (60_000) > user policy and settings-derived rules (40_000)
 Workspace policy is disabled upstream and is not loaded. Policy rules are ordered by effective priority and can carry `commandPrefix`, `commandRegex`, `mcpName`, and a deny/ask/allow decision. Conditional qualifiers (`argsPattern`, `commandRegex`, `modes`, `interactive`, `toolAnnotations`, `subagent`) are not modeled; a conditional allow is treated as broad, and conditional deny/ask rules are not used to prove access removed. A workspace `settings.json` is loaded only when the folder is trusted; folder trust checking defaults to enabled, the current folder is trusted only when a matching entry says so, and the longest matching entry in `trustedFolders.json` wins. Apply enables folder trust checking but never edits trusted folder records; they are reported as residual.
 
 Gemini user and project settings are read for effective tool core, approval mode, boolean security flags, and MCP server definitions. Project grants and user policy rules are shadowed when a higher-precedence rule covers the same tool or MCP server. allowctl writes one user policy file (`~/.gemini/allowctl-policy.toml`) at priority 999 and appends its absolute path to `policyPaths`; Gemini rejects workspace policy files, so user policy is the global enforcement point.
+
+## Distribution
+
+The CLI is a single Rust binary. `allowctl completions <shell>` renders static completion scripts without reading agent configuration or touching state. The npm root package contains only a Node launcher and metadata; six optional platform packages carry the prebuilt executables, so installs do not run postinstall scripts or download from the network. `ALLOWCTL_BINARY` overrides binary discovery for local builds and tests. `scripts/sync-npm-version.mjs` keeps npm versions aligned with `[workspace.package]`, and `scripts/package-npm.sh` stages target binaries and produces publishable tarballs. The Agent Skill in `skills/allowctl/` is distributed as plain files; `scripts/validate-skills.mjs` checks its frontmatter, names, and relative links.
 
 ## Integrity and safety invariants
 

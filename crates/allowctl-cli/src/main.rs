@@ -9,10 +9,11 @@ use allowctl_core::models::{AgentId, Profile, Selection};
 use allowctl_core::state::Store;
 use allowctl_core::{diff_scans, Error, Result};
 use allowctl_policy::{ApplyOutcome, PreparedPlan, VerifyReport};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use output::{
-    plan_json, print_diff_human, print_plan_human, print_restore_human, print_scan_human,
-    print_status_human, print_verify_human, restore_json, verify_json,
+    mcp_json, plan_json, print_diff_human, print_mcp_human, print_plan_human, print_restore_human,
+    print_scan_human, print_status_human, print_verify_human, restore_json, verify_json,
 };
 
 #[derive(Parser)]
@@ -42,6 +43,11 @@ enum Command {
     },
     #[command(about = "Show a summarized access and risk report")]
     Status,
+    #[command(about = "Inventory MCP servers and their enforcement status")]
+    Mcp {
+        #[arg(long, value_parser = parse_agent, help = "Inspect one agent")]
+        agent: Option<AgentId>,
+    },
     #[command(about = "Restrict supported permissions")]
     Off {
         #[arg(long, help = "Restrict every installed supported agent")]
@@ -100,6 +106,11 @@ enum Command {
     },
     #[command(about = "Compare the two most recent scans")]
     Diff,
+    #[command(about = "Generate a shell completion script")]
+    Completions {
+        #[arg(value_enum, help = "Shell to generate completions for")]
+        shell: Shell,
+    },
 }
 
 fn main() -> ExitCode {
@@ -114,6 +125,12 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::Completions { shell } = &cli.command {
+        let mut command = Cli::command();
+        clap_complete::generate(*shell, &mut command, "allowctl", &mut std::io::stdout());
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let ctx = DiscoveryContext::from_env()?;
     let store = Store::open(&ctx.allowctl_home)?;
 
@@ -138,6 +155,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 output::print_json(&report)?;
             } else {
                 print_status_human(&report);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Mcp { agent } => {
+            let report = allowctl_policy::scan(&ctx, agent)?;
+            if cli.json {
+                output::print_json(&mcp_json(&report))?;
+            } else {
+                print_mcp_human(&report);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -230,6 +256,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Completions { .. } => unreachable!("completions are handled before discovery"),
         Command::Diff => {
             let scans = store.recent_scans(2)?;
             if scans.len() < 2 {

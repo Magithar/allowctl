@@ -1,0 +1,23 @@
+{
+  "name": "@allowctl/cli-win32-arm64",
+  "version": "0.1.0",
+  "description": "Prebuilt allowctl binary for Windows arm64",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Magithar/agent-scope.git",
+    "directory": "packages/npm/platforms/win32-arm64"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/allowctl.exe"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

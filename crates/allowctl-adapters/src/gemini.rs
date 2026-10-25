@@ -433,7 +433,30 @@ fn scan_gemini(ctx: &DiscoveryContext) -> Result<AgentScan> {
             &mut had_errors,
         );
     }
-    for path in policy_files_in(ctx, &ctx.gemini_user_policies_dir()) {
+    // Gemini loads the default user policy directory only while no settings
+    // layer lists policyPaths; any entry, including allowctl's file, replaces it.
+    let user_policy_paths = policy_paths
+        .values()
+        .filter(|(tier, _, _)| *tier == PolicyTier::User)
+        .count();
+    if user_policy_paths > 0 {
+        settings.insert("policyPaths".to_string(), user_policy_paths.to_string());
+    }
+    let user_policies_dir = ctx.gemini_user_policies_dir();
+    let default_user_policies = if user_policy_paths == 0 {
+        policy_files_in(ctx, &user_policies_dir)
+    } else {
+        if !policy_paths.contains_key(&user_policies_dir)
+            && !policy_files_in(ctx, &user_policies_dir).is_empty()
+        {
+            warnings.push(format!(
+                "{} is not loaded by Gemini because settings.policyPaths is set and does not list it",
+                user_policies_dir.display()
+            ));
+        }
+        Vec::new()
+    };
+    for path in default_user_policies {
         collect_policy_file(
             ctx,
             &path,
@@ -1333,8 +1356,45 @@ fn plan_gemini(
         .cloned()
         .collect();
 
-    if ensure_policy_path(&mut value, &policy_path, &mut summaries)? {
+    // Listing allowctl's file in policyPaths stops Gemini from loading the
+    // default user policy directory, which would silently drop the user's own
+    // deny rules. Keep loading it unless the user already chose policyPaths.
+    let user_policies_dir = ctx.gemini_user_policies_dir();
+    let configured_paths = scan
+        .settings
+        .get("policyPaths")
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
+    let allowctl_listed = usize::from(json_array_has(&value, "/policyPaths", &policy_path));
+    let keep_user_policies = configured_paths.saturating_sub(allowctl_listed) == 0
+        || json_array_has(&value, "/policyPaths", &user_policies_dir);
+    if keep_user_policies
+        && ensure_policy_path(
+            &mut value,
+            &user_policies_dir,
+            "kept the default user policy directory in policyPaths",
+            &mut summaries,
+        )?
+    {
         changes = true;
+    }
+    if ensure_policy_path(
+        &mut value,
+        &policy_path,
+        "added the allowctl policy file to policyPaths",
+        &mut summaries,
+    )? {
+        changes = true;
+    }
+    if keep_user_policies {
+        plan.checks.push(Check::JsonArrayContains {
+            path: settings_path.clone(),
+            pointer: "/policyPaths".to_string(),
+            needle: Needle::new(
+                &user_policies_dir.to_string_lossy(),
+                user_policies_dir.display().to_string(),
+            ),
+        });
     }
 
     if select_all {
@@ -1858,15 +1918,24 @@ fn policy_parent_writable(path: &Path, warnings: &mut Vec<String>) -> bool {
     path.parent().is_some_and(Path::is_dir)
 }
 
-fn ensure_policy_path(value: &mut Value, path: &Path, summaries: &mut Vec<String>) -> Result<bool> {
-    let path = path.to_string_lossy().to_string();
-    if value
-        .pointer("/policyPaths")
+fn json_array_has(value: &Value, pointer: &str, path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    value
+        .pointer(pointer)
         .and_then(Value::as_array)
-        .is_some_and(|paths| paths.iter().any(|item| item.as_str() == Some(&path)))
-    {
+        .is_some_and(|paths| paths.iter().any(|item| item.as_str() == Some(&*path)))
+}
+
+fn ensure_policy_path(
+    value: &mut Value,
+    path: &Path,
+    summary: &str,
+    summaries: &mut Vec<String>,
+) -> Result<bool> {
+    if json_array_has(value, "/policyPaths", path) {
         return Ok(false);
     }
+    let path = path.to_string_lossy().to_string();
     let object = ensure_object(value, "")?;
     let paths = object
         .entry("policyPaths")
@@ -1874,7 +1943,7 @@ fn ensure_policy_path(value: &mut Value, path: &Path, summaries: &mut Vec<String
         .as_array_mut()
         .ok_or_else(|| Error::policy("policyPaths is not an array"))?;
     paths.push(json!(path));
-    summaries.push("added the allowctl policy file to policyPaths".to_string());
+    summaries.push(summary.to_string());
     Ok(true)
 }
 

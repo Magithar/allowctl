@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use allowctl_core::discovery::{
     git_root, managed_preference_profiles, push_unique_source, DiscoveryContext,
@@ -177,7 +177,7 @@ fn source_specs(ctx: &DiscoveryContext) -> Vec<SourceSpec> {
                 path: mcp,
                 scope: Scope::Project,
                 mutable: false,
-                reason: Some("MCP server definitions are not modified by the MVP"),
+                reason: Some("MCP server definitions are read-only; policy blocks their tools"),
                 kind: SourceKind::McpJson,
             });
         }
@@ -257,6 +257,7 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
     }
 
     parsed.sort_by_key(|(source, _, _)| source.precedence);
+    let disabled_mcp_json_servers = collect_disabled_mcp_json_servers(&parsed);
 
     let mut permissions = Vec::new();
     let mut findings = Vec::new();
@@ -302,6 +303,7 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
                     &mut permissions,
                     &mut findings,
                     &mut unknown_access,
+                    &disabled_mcp_json_servers,
                 );
             }
         }
@@ -490,6 +492,20 @@ fn scan_claude(ctx: &DiscoveryContext) -> Result<AgentScan> {
         adapter_version: ADAPTER_INTERFACE_VERSION,
         warnings,
     })
+}
+
+fn collect_disabled_mcp_json_servers(
+    parsed: &[(ConfigSource, Value, SourceKind)],
+) -> BTreeSet<String> {
+    parsed
+        .iter()
+        .filter(|(_, _, kind)| *kind == SourceKind::Settings)
+        .filter_map(|(_, value, _)| value.get("disabledMcpjsonServers"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -719,7 +735,7 @@ fn collect_claude_json(
     };
 
     if let Some(Value::Object(servers)) = object.get("mcpServers") {
-        collect_mcp_servers(source, servers, permissions, findings, unknown_access);
+        collect_mcp_servers(source, servers, permissions, findings, unknown_access, None);
     }
 
     let cwd = ctx.cwd.to_string_lossy().to_string();
@@ -751,7 +767,7 @@ fn collect_claude_json(
                 }
             }
             if let Some(Value::Object(servers)) = project.get("mcpServers") {
-                collect_mcp_servers(source, servers, permissions, findings, unknown_access);
+                collect_mcp_servers(source, servers, permissions, findings, unknown_access, None);
             }
             if project
                 .get("hasTrustDialogAccepted")
@@ -782,12 +798,20 @@ fn collect_mcp_json(
     permissions: &mut Vec<PermissionRule>,
     findings: &mut Vec<Finding>,
     unknown_access: &mut Vec<UnknownAccess>,
+    disabled_servers: &BTreeSet<String>,
 ) {
     if let Some(Value::Object(servers)) = value
         .as_object()
         .and_then(|object| object.get("mcpServers"))
     {
-        collect_mcp_servers(source, servers, permissions, findings, unknown_access);
+        collect_mcp_servers(
+            source,
+            servers,
+            permissions,
+            findings,
+            unknown_access,
+            Some(disabled_servers),
+        );
     }
 }
 
@@ -797,15 +821,18 @@ fn collect_mcp_servers(
     permissions: &mut Vec<PermissionRule>,
     findings: &mut Vec<Finding>,
     unknown_access: &mut Vec<UnknownAccess>,
+    disabled_servers: Option<&BTreeSet<String>>,
 ) {
     for (name, server) in servers {
         let Some(server) = server.as_object() else {
             continue;
         };
-        let enabled = server
+        let enabled_by_config = server
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let disabled_by_settings = disabled_servers.is_some_and(|names| names.contains(name));
+        let enabled = enabled_by_config && !disabled_by_settings;
         let env_count = server
             .get("env")
             .and_then(Value::as_object)
@@ -814,7 +841,12 @@ fn collect_mcp_servers(
         let command = server.get("command").and_then(Value::as_str);
         let url = server.get("url").and_then(Value::as_str);
 
-        let (level, detail) = if !enabled {
+        let (level, detail) = if disabled_by_settings {
+            (
+                RiskLevel::Low,
+                "server is disabled by disabledMcpjsonServers".to_string(),
+            )
+        } else if !enabled {
             (RiskLevel::Low, "server is disabled".to_string())
         } else if let Some(command) = command {
             (
@@ -940,23 +972,65 @@ fn mark_shadowed(permissions: &mut [PermissionRule]) {
         })
         .collect();
 
+    let mcp_denials: Vec<(Option<String>, String, u16)> = permissions
+        .iter()
+        .filter(|rule| rule.effect == Effect::Deny && rule.tool.eq_ignore_ascii_case("mcp"))
+        .map(|rule| (rule.specifier.clone(), rule.id.clone(), rule.precedence))
+        .collect();
+
     for rule in permissions.iter_mut() {
         if rule.effect == Effect::Deny {
             continue;
         }
-        let tool = rule.tool.to_ascii_lowercase();
-        let matching = denials
-            .iter()
-            .filter(|(deny_tool, deny_spec, _, _)| {
-                *deny_tool == tool
-                    && specifier_covers(deny_spec.as_deref(), rule.specifier.as_deref())
-            })
-            .max_by_key(|(_, _, _, precedence)| *precedence);
-        if let Some((_, _, id, _)) = matching {
+        let matching = if rule.pool == "mcp_server" && rule.scope != Scope::Managed {
+            let name = rule.specifier.as_deref().unwrap_or(&rule.display);
+            mcp_denials
+                .iter()
+                .filter(|(spec, _, _)| mcp_specifier_covers_server(spec.as_deref(), name))
+                .max_by_key(|(_, _, precedence)| *precedence)
+                .map(|(_, id, _)| id)
+        } else {
+            let tool = rule.tool.to_ascii_lowercase();
+            denials
+                .iter()
+                .filter(|(deny_tool, deny_spec, _, _)| {
+                    *deny_tool == tool
+                        && specifier_covers(deny_spec.as_deref(), rule.specifier.as_deref())
+                })
+                .max_by_key(|(_, _, _, precedence)| *precedence)
+                .map(|(_, _, id, _)| id)
+        };
+        if let Some(id) = matching {
             rule.effective = false;
             rule.shadowed_by = Some(id.clone());
         }
     }
+}
+
+fn mcp_specifier_covers_server(deny: Option<&str>, server: &str) -> bool {
+    let Some(deny) = deny else {
+        return false;
+    };
+    let Some(rest) = deny.strip_prefix("mcp__") else {
+        return false;
+    };
+    if rest == "*" {
+        return true;
+    }
+    let rest = rest.strip_suffix("__*").unwrap_or(rest);
+    rest.eq_ignore_ascii_case(&normalize_mcp_server_name(server))
+}
+
+fn normalize_mcp_server_name(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn specifier_covers(deny: Option<&str>, allow: Option<&str>) -> bool {
@@ -978,6 +1052,9 @@ fn specifier_covers(deny: Option<&str>, allow: Option<&str>) -> bool {
     }
     if let Some(prefix) = deny.strip_suffix('*') {
         return allow.starts_with(prefix.trim_end_matches(':'));
+    }
+    if deny.starts_with("mcp__") && !deny[5..].contains("__") {
+        return allow == deny || allow.starts_with(&format!("{deny}__"));
     }
     false
 }
@@ -1098,6 +1175,9 @@ fn plan_claude(
     };
 
     for rule in &selected {
+        if rule.pool == "mcp_server" {
+            continue;
+        }
         if !writable
             .iter()
             .any(|item| item.source.path == rule.source_path)
@@ -1111,6 +1191,7 @@ fn plan_claude(
     }
 
     let mut deny_rules: BTreeSet<String> = BTreeSet::new();
+    let mut disabled_mcp_json_servers: BTreeSet<String> = BTreeSet::new();
     let mut set_default_mode = false;
     let mut set_disable_bypass = false;
 
@@ -1119,6 +1200,13 @@ fn plan_claude(
         set_disable_bypass = true;
         for raw in base_denials(profile) {
             deny_rules.insert(raw.to_string());
+        }
+        for rule in &selected {
+            if rule.pool == "mcp_server" && is_project_mcp_json(&rule.source_path) {
+                if let Some(name) = rule.specifier.as_deref() {
+                    disabled_mcp_json_servers.insert(name.to_string());
+                }
+            }
         }
         // A base denial such as `Bash` already covers every rule for that tool;
         // copying the exact rule would duplicate any credential it carries.
@@ -1137,7 +1225,16 @@ fn plan_claude(
         }
     } else {
         for rule in &selected {
-            if rule.pool == "additional_directories" || rule.pool == "mcp_server" {
+            if rule.pool == "additional_directories" {
+                continue;
+            }
+            if rule.pool == "mcp_server" {
+                if let Some(name) = rule.specifier.as_deref() {
+                    deny_rules.insert(format!("mcp__{}__*", normalize_mcp_server_name(name)));
+                    if is_project_mcp_json(&rule.source_path) {
+                        disabled_mcp_json_servers.insert(name.to_string());
+                    }
+                }
                 continue;
             }
             if !rule.raw.is_empty() {
@@ -1204,6 +1301,14 @@ fn plan_claude(
             )?
         {
             summary.push("set permissions.disableBypassPermissionsMode to disable".to_string());
+        }
+        for server in &disabled_mcp_json_servers {
+            if ensure_array_contains(policy_value, "/disabledMcpjsonServers", server)? {
+                summary.push(format!(
+                    "disable project MCP server {}",
+                    redact::text(server)
+                ));
+            }
         }
     }
 
@@ -1274,6 +1379,13 @@ fn plan_claude(
             needle: Needle::new(deny, rule_label(deny)),
         });
     }
+    for server in &disabled_mcp_json_servers {
+        plan.checks.push(Check::JsonArrayContains {
+            path: policy_path.clone(),
+            pointer: "/disabledMcpjsonServers".to_string(),
+            needle: Needle::new(server, format!("MCP server {}", redact::text(server))),
+        });
+    }
     for path in &mode_paths {
         plan.checks.push(Check::JsonValueEquals {
             path: path.clone(),
@@ -1296,6 +1408,10 @@ fn plan_claude(
 fn rule_label(raw: &str) -> String {
     let parsed = parse_rule(raw);
     redact::rule_display(&parsed.tool, parsed.specifier.as_deref())
+}
+
+fn is_project_mcp_json(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(".mcp.json")
 }
 
 fn should_remove_for_profile(rule: &PermissionRule, profile: Profile) -> bool {
@@ -1332,6 +1448,7 @@ fn base_denials(profile: Profile) -> &'static [&'static str] {
             "Task",
             "Agent",
             "Skill",
+            "mcp__*",
         ],
         Profile::ReadOnly => &[
             "Bash",
@@ -1343,6 +1460,7 @@ fn base_denials(profile: Profile) -> &'static [&'static str] {
             "NotebookEdit",
             "Task",
             "Agent",
+            "mcp__*",
         ],
     }
 }
@@ -1447,6 +1565,44 @@ mod tests {
             Some("domain:example.com")
         ));
         assert!(!specifier_covers(Some("rm:*"), Some("ls:*")));
+        assert!(specifier_covers(
+            Some("mcp__*"),
+            Some("mcp__github__search")
+        ));
+        assert!(specifier_covers(
+            Some("mcp__github__*"),
+            Some("mcp__github__search")
+        ));
+        assert!(specifier_covers(
+            Some("mcp__github"),
+            Some("mcp__github__search")
+        ));
+        assert!(!specifier_covers(
+            Some("mcp__github"),
+            Some("mcp__github2__search")
+        ));
+    }
+
+    #[test]
+    fn deny_specifier_matching_covers_mcp_servers() {
+        assert!(mcp_specifier_covers_server(Some("mcp__*"), "github"));
+        assert!(mcp_specifier_covers_server(
+            Some("mcp__github__*"),
+            "github"
+        ));
+        assert!(mcp_specifier_covers_server(Some("mcp__github"), "github"));
+        assert!(mcp_specifier_covers_server(
+            Some("mcp__my_github__*"),
+            "my github"
+        ));
+        assert!(!mcp_specifier_covers_server(
+            Some("mcp__github__*"),
+            "github2"
+        ));
+        assert!(!mcp_specifier_covers_server(
+            Some("mcp__github__search"),
+            "github"
+        ));
     }
 
     #[test]

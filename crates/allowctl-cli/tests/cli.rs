@@ -65,6 +65,10 @@ impl Fixture {
         fs::write(self.gemini_settings(), contents).expect("write gemini settings");
     }
 
+    fn write_project_mcp(&self, contents: &str) {
+        fs::write(self.project.join(".mcp.json"), contents).expect("write .mcp.json");
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         self.run_in(&self.project, args)
     }
@@ -245,6 +249,7 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     assert!(deny.iter().any(|rule| rule == "Bash"));
     assert!(deny.iter().any(|rule| rule == "Write"));
     assert!(deny.iter().any(|rule| rule == "WebFetch"));
+    assert!(deny.iter().any(|rule| rule == "mcp__*"));
 
     let codex = fs::read_to_string(fixture.codex_config()).unwrap();
     assert!(codex.contains("approval_policy = \"on-request\""));
@@ -399,6 +404,120 @@ env = { API_KEY = "codex-secret" }
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("claude-secret"));
     assert!(!stdout.contains("codex-secret"));
+}
+
+#[test]
+fn mcp_inventory_lists_project_servers_without_secrets() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    fixture.write_project_mcp(
+        r#"{"mcpServers":{"github":{"command":"github-mcp","env":{"TOKEN":"project-secret"}}}}"#,
+    );
+
+    let output = fixture.run_ok(&["mcp", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("project-secret"));
+    let inventory: Value = serde_json::from_str(&stdout).expect("mcp json");
+    let servers = inventory["servers"].as_array().expect("servers");
+    let server = servers
+        .iter()
+        .find(|server| server["name"] == "github")
+        .expect("github server");
+    assert_eq!(server["agent"], "claude_code");
+    assert_eq!(server["status"], "enabled");
+    assert_eq!(server["risk"], "high");
+    assert_eq!(server["scope"], "project");
+    assert!(server["source"]
+        .as_str()
+        .expect("source")
+        .ends_with(".mcp.json"));
+    assert_eq!(inventory["summary"]["total"], 1);
+}
+
+#[test]
+fn revoke_project_mcp_server_disables_it_without_editing_mcp_json() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    let mcp_path = fixture.project.join(".mcp.json");
+    let original = r#"{"mcpServers":{"github":{"command":"github-mcp"}}}"#;
+    fixture.write_project_mcp(original);
+
+    let scan = fixture.json(&["scan", "--json"]);
+    let id = grant_id(&scan, "mcp_server(github)");
+    let output = fixture.run_ok(&["revoke", "--grant", &id, "--yes"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    let deny = claude["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|rule| rule == "mcp__github__*"));
+    let disabled = claude["disabledMcpjsonServers"].as_array().unwrap();
+    assert!(disabled.iter().any(|rule| rule == "github"));
+    assert_eq!(fs::read_to_string(mcp_path).unwrap(), original);
+
+    let inventory = fixture.json(&["mcp", "--json"]);
+    let server = inventory["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "github")
+        .unwrap();
+    assert_eq!(server["status"], "disabled");
+    assert_eq!(inventory["summary"]["disabled"], 1);
+}
+
+#[test]
+fn off_blocks_user_mcp_tools_and_disables_project_servers() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    fs::write(
+        fixture.home.join(".claude.json"),
+        r#"{"mcpServers":{"user-demo":{"command":"demo"}}}"#,
+    )
+    .unwrap();
+    let mcp_path = fixture.project.join(".mcp.json");
+    let original = r#"{"mcpServers":{"project-demo":{"command":"demo"}}}"#;
+    fixture.write_project_mcp(original);
+
+    fixture.run_ok(&["off", "--agent", "claude_code", "--yes"]);
+
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    let deny = claude["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|rule| rule == "mcp__*"));
+    let disabled = claude["disabledMcpjsonServers"].as_array().unwrap();
+    assert!(disabled.iter().any(|rule| rule == "project-demo"));
+    assert_eq!(fs::read_to_string(mcp_path).unwrap(), original);
+
+    let inventory = fixture.json(&["mcp", "--json"]);
+    let servers = inventory["servers"].as_array().unwrap();
+    let user = servers
+        .iter()
+        .find(|server| server["name"] == "user-demo")
+        .unwrap();
+    let project = servers
+        .iter()
+        .find(|server| server["name"] == "project-demo")
+        .unwrap();
+    assert_eq!(user["status"], "blocked");
+    assert_eq!(project["status"], "disabled");
+}
+
+#[test]
+fn completions_render_for_supported_shells() {
+    let fixture = Fixture::new();
+    for (shell, needle) in [
+        ("bash", "_allowctl"),
+        ("zsh", "#compdef allowctl"),
+        ("fish", "complete -c allowctl"),
+        ("powershell", "Register-ArgumentCompleter"),
+        ("elvish", "arg-completer[allowctl]"),
+    ] {
+        let output = fixture.run_ok(&["completions", shell]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(needle), "{shell} output: {stdout}");
+    }
+    assert!(!fixture.state.exists());
 }
 
 #[test]
@@ -1262,6 +1381,137 @@ fn gemini_readonly_keeps_network_and_denies_mcp() {
     let policy = fs::read_to_string(fixture.gemini_policy()).unwrap();
     assert!(!policy.contains("web_fetch"));
     assert!(policy.contains("mcpName = \"*\""));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+}
+
+fn gemini_user_policy_rules(scan: &Value) -> Vec<(String, String, bool)> {
+    agent(scan, "gemini_cli")["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| {
+            rule["source_path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("mine.toml"))
+        })
+        .map(|rule| {
+            (
+                rule["display"].as_str().unwrap().to_string(),
+                rule["effect"].as_str().unwrap().to_string(),
+                rule["effective"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn write_user_gemini_policy(fixture: &Fixture) -> PathBuf {
+    let dir = fixture.home.join(".gemini").join("policies");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("mine.toml"),
+        "[[rule]]\ntoolName = \"web_fetch\"\ndecision = \"deny\"\npriority = 500\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn gemini_policy_paths(fixture: &Fixture) -> Vec<String> {
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.gemini_settings()).unwrap()).unwrap();
+    settings["policyPaths"]
+        .as_array()
+        .map(|paths| {
+            paths
+                .iter()
+                .map(|path| path.as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn gemini_lockdown_keeps_loading_the_user_policy_directory() {
+    let fixture = Fixture::new();
+    fixture.write_gemini(gemini_demo());
+    let dir = write_user_gemini_policy(&fixture);
+
+    fixture.run_ok(&["readonly", "--agent", "gemini", "--yes"]);
+    let paths = gemini_policy_paths(&fixture);
+    assert!(
+        paths.contains(&dir.to_string_lossy().to_string()),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&fixture.gemini_policy().to_string_lossy().to_string()));
+
+    let scan = fixture.json(&["scan", "--agent", "gemini", "--json"]);
+    let rules = gemini_user_policy_rules(&scan);
+    assert!(
+        rules
+            .iter()
+            .any(|(display, effect, effective)| display.contains("web_fetch")
+                && effect == "deny"
+                && *effective),
+        "{rules:?}"
+    );
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+
+    // Dropping the directory again must fail verification.
+    let mut settings: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.gemini_settings()).unwrap()).unwrap();
+    settings["policyPaths"] = serde_json::json!([fixture.gemini_policy()]);
+    fs::write(fixture.gemini_settings(), settings.to_string()).unwrap();
+    assert_ne!(fixture.run(&["verify"]).status.code(), Some(0));
+}
+
+#[test]
+fn gemini_scan_skips_user_policy_directory_hidden_by_policy_paths() {
+    let fixture = Fixture::new();
+    let policy = fixture.gemini_policy();
+    fixture.write_gemini(&format!(
+        r#"{{"policyPaths": [{}]}}"#,
+        serde_json::to_string(&policy.to_string_lossy()).unwrap()
+    ));
+    write_user_gemini_policy(&fixture);
+
+    let scan = fixture.json(&["scan", "--agent", "gemini", "--json"]);
+    assert!(gemini_user_policy_rules(&scan).is_empty());
+    assert!(agent(&scan, "gemini_cli")["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning
+            .as_str()
+            .unwrap()
+            .contains("is not loaded by Gemini")));
+
+    // A settings file left with only allowctl's path gets the directory back.
+    fixture.run_ok(&["off", "--agent", "gemini", "--yes"]);
+    let scan = fixture.json(&["scan", "--agent", "gemini", "--json"]);
+    assert!(!gemini_user_policy_rules(&scan).is_empty());
+}
+
+#[test]
+fn gemini_lockdown_respects_user_chosen_policy_paths() {
+    let fixture = Fixture::new();
+    let custom = fixture.home.join("custom-policy.toml");
+    fs::write(
+        &custom,
+        "[[rule]]\ntoolName = \"glob\"\ndecision = \"deny\"\npriority = 10\n",
+    )
+    .unwrap();
+    fixture.write_gemini(&format!(
+        r#"{{"policyPaths": [{}]}}"#,
+        serde_json::to_string(&custom.to_string_lossy()).unwrap()
+    ));
+    let dir = write_user_gemini_policy(&fixture);
+
+    fixture.run_ok(&["off", "--agent", "gemini", "--yes"]);
+    let paths = gemini_policy_paths(&fixture);
+    assert!(
+        !paths.contains(&dir.to_string_lossy().to_string()),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&custom.to_string_lossy().to_string()));
     assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
 }
 

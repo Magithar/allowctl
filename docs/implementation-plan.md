@@ -1,5 +1,7 @@
 # Implementation plan and status
 
+> Active task checklist: [tasks.md](tasks.md). This document records implementation rationale.
+
 Status reflects the current vertical slice. Tasks are ordered by dependency.
 
 ## Foundation
@@ -41,14 +43,14 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 
 ## P1 backlog
 
+- [x] **MCP inventory and management.** `allowctl mcp`, Claude `mcp__*` and per-server deny coverage, MCP-aware shadowing, and `disabledMcpjsonServers` for project `.mcp.json` servers.
 - [ ] Claude `~/.claude.json` mutation behind explicit opt-in.
-- [ ] First-class `.mcp.json` management.
 - [ ] Managed-policy conflict analysis and override reporting.
 - [ ] Additional profile: preserve network, deny credential reads.
 - [ ] Interactive grant picker.
 - [ ] Signed state manifests or optional secret encryption.
-- [ ] Shell completions and packaged binaries.
-- [ ] npm wrapper and agent skill integration.
+- [x] **npm wrapper, packaged binaries, and shell completions.** `allowctl completions`, npm root wrapper, six optional platform packages, version sync, and packaging script.
+- [x] **Agent Skill integration.** `skills/allowctl/` provides read-only-by-default audit and lockdown workflows, explicit mutation approval, and command/safety references. `scripts/validate-skills.mjs` validates skill structure.
 
 ## Acceptance gates
 

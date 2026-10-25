@@ -1,0 +1,49 @@
+{
+  "name": "allowctl",
+  "version": "0.1.0",
+  "description": "Access control for AI coding agents",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Magithar/agent-scope.git",
+    "directory": "packages/npm"
+  },
+  "homepage": "https://github.com/Magithar/agent-scope#readme",
+  "bugs": {
+    "url": "https://github.com/Magithar/agent-scope/issues"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "security",
+    "permissions",
+    "claude",
+    "codex",
+    "gemini"
+  ],
+  "bin": {
+    "allowctl": "bin/allowctl.js"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@allowctl/cli-darwin-arm64": "0.1.0",
+    "@allowctl/cli-darwin-x64": "0.1.0",
+    "@allowctl/cli-linux-arm64": "0.1.0",
+    "@allowctl/cli-linux-x64": "0.1.0",
+    "@allowctl/cli-win32-arm64": "0.1.0",
+    "@allowctl/cli-win32-x64": "0.1.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

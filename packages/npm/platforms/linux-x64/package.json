@@ -1,0 +1,23 @@
+{
+  "name": "@allowctl/cli-linux-x64",
+  "version": "0.1.0",
+  "description": "Prebuilt allowctl binary for Linux x64",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Magithar/agent-scope.git",
+    "directory": "packages/npm/platforms/linux-x64"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/allowctl"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -19,6 +19,38 @@ The first release supports **Claude Code**, **OpenAI Codex**, and **Gemini CLI**
 
 `allowctl` does **not** revoke OAuth tokens, close running sessions, inspect live process state, enforce managed enterprise policy, or claim that an agent is unable to reach something outside its configuration. It edits configuration; it is not a sandbox.
 
+## Install
+
+With npm (Node.js 18 or newer):
+
+```sh
+npm install --global allowctl
+# or
+npx allowctl scan --all
+```
+
+The npm package selects a prebuilt binary for macOS, Linux, or Windows on x64 or arm64. See [packages/npm/README.md](packages/npm/README.md) for supported platforms and offline options.
+
+From source:
+
+```sh
+cargo install --path crates/allowctl-cli
+```
+
+### Agent Skill
+
+The repository ships an Agent Skill that teaches coding agents to audit and reduce
+permissions without changing anything unless explicitly asked. Copy it into your
+agent's skills directory:
+
+```sh
+mkdir -p ~/.claude/skills
+cp -R skills/allowctl ~/.claude/skills/allowctl
+```
+
+See [skills/README.md](skills/README.md) for project-scope installation and other
+Agent Skills hosts.
+
 ## Build
 
 ```sh
@@ -31,6 +63,14 @@ Run the test suite:
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
+npm test --prefix packages/npm
+node scripts/validate-skills.mjs
+```
+
+Build npm tarballs for one or more Rust targets:
+
+```sh
+./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-gnu
 ```
 
 ## Quick start
@@ -56,14 +96,26 @@ allowctl off --all --yes
 | --- | --- |
 | `scan [--all] [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
 | `status [--json]` | Summarized table and highest-risk grants. |
+| `mcp [--agent <id>] [--json]` | Inventory MCP servers with enabled, disabled, or blocked status. |
 | `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
 | `readonly` | Preserve reads and network, deny shell, writes, delegation, MCP, and sandbox escalation. |
 | `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
 | `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. |
 | `diff [--json]` | Compare the two most recent scans. |
+| `completions <shell>` | Generate bash, zsh, fish, PowerShell, or Elvish completions. |
 
 `--json` is a global flag and may appear before or after the subcommand.
+
+### Shell completions
+
+```sh
+allowctl completions bash > ~/.local/share/bash-completion/completions/allowctl
+allowctl completions zsh > ~/.zfunc/_allowctl
+allowctl completions fish > ~/.config/fish/completions/allowctl.fish
+```
+
+For PowerShell, evaluate `allowctl completions powershell | Out-String | Invoke-Expression` from your profile.
 
 ### Targeting
 
@@ -93,9 +145,9 @@ When a grant target is used, `verify` checks only the selected grants and does n
 | Gemini folder trust checking | enabled | enabled |
 | Gemini trusted folders | reported, not edited | reported, not edited |
 
-Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but not rewritten in this release.
+Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but never rewritten. MCP tools are denied with `mcp__*`; revoking a project `.mcp.json` server also adds it to `disabledMcpjsonServers` so Claude Code does not start it. Use `allowctl mcp` to inspect server status.
 
-Gemini CLI is restricted through a user-level settings file and an allowctl-managed policy file (`~/.gemini/allowctl-policy.toml`, added to `policyPaths`). The policy is global to every Gemini project: it denies shell, writes, delegation, and all MCP servers, and it denies network tools for `off` but not `readonly`. This is required because Gemini disables workspace policy files; dangerous project `settings.json` grants are read-only and are shadowed by the user policy. The `allowctl-policy.toml` file is created if `~/.gemini` exists, and `settings.json` is created if missing. Folder trust checking is enabled; `trustedFolders.json` is read but never edited, so a trusted folder remains residual access.
+Gemini CLI is restricted through a user-level settings file and an allowctl-managed policy file (`~/.gemini/allowctl-policy.toml`, added to `policyPaths`). Gemini stops loading `~/.gemini/policies/` once `policyPaths` lists anything, so when no other path is configured allowctl also lists that directory, keeping your own policy rules in force. The policy is global to every Gemini project: it denies shell, writes, delegation, and all MCP servers, and it denies network tools for `off` but not `readonly`. This is required because Gemini disables workspace policy files; dangerous project `settings.json` grants are read-only and are shadowed by the user policy. The `allowctl-policy.toml` file is created if `~/.gemini` exists, and `settings.json` is created if missing. Folder trust checking is enabled; `trustedFolders.json` is read but never edited, so a trusted folder remains residual access.
 
 ## Exit codes
 
@@ -127,7 +179,7 @@ Claude Code:
 - `.claude/settings.local.json` at the git root and, as a legacy location, in the working directory
 - managed settings, read-only: the server-managed cache (`~/.claude/remote-settings.json`), `managed-settings.json`, `managed-settings.d/*.json`, and `managed-mcp.json` in the system directory; an MDM profile (`com.anthropic.claudecode`) is detected but cannot be read, so it reports `INCOMPLETE`
 - `~/.claude.json` project `allowedTools`/`mcpServers` (read-only)
-- project `.mcp.json`
+- project `.mcp.json` (read-only; enforcement uses permission deny rules and `disabledMcpjsonServers`)
 
 Gemini CLI:
 
@@ -149,7 +201,7 @@ Codex:
 - `$CODEX_HOME/<name>.config.toml` profiles, reported as configured but not effective; they apply only with `--profile` and block a PASS when permissive
 - `web_search`, including the legacy feature flags
 
-See [docs/architecture.md](docs/architecture.md) and [docs/threat-model.md](docs/threat-model.md).
+See [docs/tasks.md](docs/tasks.md) for the active roadmap, and [docs/architecture.md](docs/architecture.md) and [docs/threat-model.md](docs/threat-model.md) for design details.
 
 ## Limitations
 
