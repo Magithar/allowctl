@@ -1678,3 +1678,47 @@ fn skill_commands_use_existing_flags() {
     }
     assert!(checked > 10, "only {checked} flags checked");
 }
+
+#[cfg(unix)]
+#[test]
+fn home_reached_through_a_symlink_is_edited_once() {
+    use std::os::unix::fs::symlink;
+
+    // HOME names the home directory through a symbolic link while the working
+    // directory is its real path, as with `/var` and `/private/var` on macOS.
+    // The user and project settings are then one file and must be edited once.
+    let fixture = Fixture::new();
+    let original = r#"{"theme":"dark","permissions":{"allow":["Bash(rm:*)","Write"]}}"#;
+    fixture.write_claude(original);
+    let alias = fixture.home.parent().unwrap().join("home-alias");
+    symlink(&fixture.home, &alias).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_allowctl"))
+            .args(args)
+            .current_dir(&fixture.home)
+            .env("HOME", &alias)
+            .env("CLAUDE_CONFIG_DIR", alias.join(".claude"))
+            .env("CODEX_HOME", alias.join(".codex"))
+            .env("CLAUDE_JSON_PATH", alias.join(".claude.json"))
+            .env("GEMINI_CLI_HOME", &alias)
+            .env("ALLOWCTL_HOME", &fixture.state)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run allowctl")
+    };
+
+    let output = run(&["off", "--agent", "claude", "--yes"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("PASS"), "{stdout}");
+
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|rule| rule == "Bash"));
+    assert!(deny.iter().any(|rule| rule == "Write"));
+    assert!(settings["permissions"]["allow"]
+        .as_array()
+        .is_none_or(|allow| allow.is_empty()));
+    assert_eq!(run(&["verify"]).status.code(), Some(0));
+}

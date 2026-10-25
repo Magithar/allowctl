@@ -113,7 +113,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         ));
     }
     for project_path in layers.loaded {
-        if project_path == user_path {
+        if fsutil::same_file(&project_path, &user_path) {
             continue;
         }
         let mut source = ctx.source(
@@ -1193,7 +1193,7 @@ fn plan_codex(
     let mut specs: Vec<(PathBuf, Scope)> = Vec::new();
     specs.push((user_path.clone(), Scope::User));
     for path in project_layers(ctx, &trusted).loaded {
-        if path != user_path {
+        if !fsutil::same_file(&path, &user_path) {
             specs.push((path, Scope::Project));
         }
     }
