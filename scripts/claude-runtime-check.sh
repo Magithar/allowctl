@@ -184,7 +184,7 @@ isolated() {
 
 if [[ "$browser_login" == 1 ]]; then
   signed_in=1
-  isolated TERM="${TERM:-xterm-256color}" claude auth login --claudeai </dev/tty || true
+  isolated TERM="${TERM:-xterm-256color}" claude auth login --claudeai || true
   if ! isolated claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; then
     echo "Token missing: browser sign-in did not complete, so nothing was tested." >&2
     exit 64
