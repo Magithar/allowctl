@@ -13,12 +13,14 @@
 # and one credential (never paste either into a chat):
 #   a token from `claude setup-token`, which uses your Claude plan's usage limits
 #   with no separate API billing (preferred). When none is exported, the script
-#   asks for it with hidden input and keeps it only for this run. Or export
+#   uses a token copied to the clipboard (and then clears the clipboard), offers
+#   to run `claude setup-token` if none is copied, or asks for it with hidden
+#   input. The token is kept only for this run. Or export
 #   CLAUDE_CODE_OAUTH_TOKEN, or a dedicated, low-limit ANTHROPIC_API_KEY.
 #
 # Usage:
-#   claude setup-token        # sign in, copy the printed token
 #   scripts/claude-runtime-check.sh --approve-api-calls [path/to/allowctl]
+#                             # offers to run `claude setup-token`; copy its token
 #   CLAUDE_CHECK_MODEL=claude-sonnet-5-5 scripts/claude-runtime-check.sh --approve-api-calls
 #   scripts/claude-runtime-check.sh --print     # show the commands, call nothing
 set -euo pipefail
@@ -45,6 +47,51 @@ root="$(mktemp -d)"
 chmod 700 "$root"
 trap 'rm -rf "$root"' EXIT
 
+# Prints the clipboard with all whitespace removed, but only when it holds a
+# Claude token (sk-ant-...), so unrelated clipboard text is never sent.
+clipboard_token() {
+  local text=""
+  if command -v pbpaste >/dev/null; then
+    text="$(pbpaste 2>/dev/null || true)"
+  elif command -v wl-paste >/dev/null; then
+    text="$(wl-paste --no-newline 2>/dev/null || true)"
+  elif command -v xclip >/dev/null; then
+    text="$(xclip -selection clipboard -o 2>/dev/null || true)"
+  fi
+  text="${text//[[:space:]]/}"
+  if [[ "$text" == sk-ant-* ]] && confirm "Use the Claude token on the clipboard (${#text} characters)?"; then
+    printf '%s' "$text"
+  fi
+}
+
+clear_clipboard() {
+  if command -v pbcopy >/dev/null; then
+    printf '' | pbcopy
+  elif command -v wl-copy >/dev/null; then
+    wl-copy --clear
+  elif command -v xclip >/dev/null; then
+    printf '' | xclip -selection clipboard
+  else
+    return 1
+  fi
+}
+
+# Joins the first line read at a hidden prompt with any further lines that
+# arrived in the same paste, which is how a wrapped token comes through.
+read_continued() {
+  local token="$1" more
+  while IFS= read -rs -t 1 more </dev/tty; do
+    token+="$more"
+  done
+  printf '%s' "${token//[[:space:]]/}"
+}
+
+confirm() { # $1 question; default yes
+  local answer
+  read -r -p "$1 [Y/n] " answer </dev/tty >&2 || return 1
+  [[ -z "$answer" || "$answer" == [Yy]* ]]
+}
+
 # Exactly one credential reaches the session. An API key outranks an OAuth
 # token in Claude Code, so when both are exported only the token is passed and
 # usage stays on the plan.
@@ -56,14 +103,38 @@ elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
   credential=(ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY")
   auth="API key (ANTHROPIC_API_KEY)"
 elif [[ "$mode" == "--approve-api-calls" && -t 0 ]]; then
-  # Hidden prompt; the token lives only in this process and its children.
-  token=""
-  IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " token
-  echo
-  token="${token//[[:space:]]/}"
+  # The token lives only in this process and its children. It is taken from
+  # the clipboard when one is copied there, so a token wrapped across lines by
+  # the terminal still arrives whole; otherwise it is read at a hidden prompt.
+  token="$(clipboard_token)"
+  if [[ -z "$token" ]] && command -v claude >/dev/null &&
+    confirm "No token on the clipboard. Run 'claude setup-token' now to create one?"; then
+    claude setup-token </dev/tty || true
+    pasted=""
+    read -rs -p "Copy the token it printed, then press Enter (or paste it here, input hidden): " pasted </dev/tty || true
+    echo
+    token="$(clipboard_token)"
+    if [[ -z "$token" ]]; then
+      token="$(read_continued "$pasted")"
+    fi
+    unset pasted
+  fi
+  if [[ -n "$token" ]]; then
+    source_label="clipboard"
+  else
+    first=""
+    IFS= read -rs -p "Paste the token printed by 'claude setup-token' (input hidden): " first || true
+    echo
+    token="$(read_continued "$first")"
+    unset first
+    source_label="entered at prompt"
+  fi
   if [[ -n "$token" ]]; then
     credential=(CLAUDE_CODE_OAUTH_TOKEN="$token")
-    auth="Claude plan token (entered at prompt, ${#token} characters)"
+    auth="Claude plan token ($source_label, ${#token} characters)"
+    if [[ "$source_label" == "clipboard" ]] && clear_clipboard; then
+      auth="$auth; clipboard cleared"
+    fi
   else
     auth="none"
   fi
