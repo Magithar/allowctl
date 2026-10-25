@@ -2,7 +2,7 @@
 
 `allowctl` discovers the persistent permissions granted to local AI coding agents, reports their risk, and safely restricts them. It is built for the common case where a developer has accumulated broad "always allow" rules for Claude Code, OpenAI Codex, or Gemini CLI and cannot easily see or revoke them.
 
-The first release supports **Claude Code**, **OpenAI Codex**, and **Gemini CLI**.
+The first release supports **Claude Code** and **OpenAI Codex**, with **Gemini CLI** as a preview. See [Compatibility](#compatibility).
 
 ## What it does
 
@@ -18,6 +18,26 @@ The first release supports **Claude Code**, **OpenAI Codex**, and **Gemini CLI**
 `allowctl` needs no login, token, API key, or network access: every command reads and edits local configuration only.
 
 `allowctl` does **not** revoke OAuth tokens, close running sessions, inspect live process state, enforce managed enterprise policy, or claim that an agent is unable to reach something outside its configuration. It edits configuration; it is not a sandbox.
+
+## Compatibility
+
+How far each agent has been tested. "Fixture-tested" means the adapter passes the automated suite against sample configuration files but has not been checked against a real installation.
+
+| Agent | Status | Last tested version | Evidence |
+| --- | --- | --- | --- |
+| Claude Code | Supported | 2.1.296 (2026-10-21) | A live runtime check on macOS: real `Write` and `Bash` calls, including bypass attempts, were denied after `off` ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
+| OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
+| Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
+
+Agent configuration formats change between releases. Newer versions than those listed may add settings that allowctl does not model; those should surface as `INCOMPLETE` or `FAIL`, never `PASS`. Please report any version that behaves differently.
+
+| Platform | Binary | Status |
+| --- | --- | --- |
+| macOS arm64 and x64 | Yes | Tests run in CI on arm64; live agent checks were run on macOS |
+| Linux x64 and arm64 (glibc) | Yes | Tests run in CI on x64 |
+| Windows x64 and arm64 | Yes | The build and `--version` are checked in CI; the test suite is not yet run on Windows |
+
+Known open issue: one unexplained `INCOMPLETE` result on an isolated Claude Code home has not been reproduced. It fails safe (no false `PASS`) but may stop some fresh installs from reaching `PASS`. See [docs/p0-audit.md](docs/p0-audit.md#unexplained-incomplete-open).
 
 ## Install
 
