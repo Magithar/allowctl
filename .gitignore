@@ -6,3 +6,5 @@
 /packages/npm/platforms/*/bin/
 /packages/npm/vendor/
 /packages/npm/node_modules/
+/packages/npm/LICENSE
+/packages/npm/platforms/*/LICENSE

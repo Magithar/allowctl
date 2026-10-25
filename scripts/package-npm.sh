@@ -53,7 +53,9 @@ for target in "${targets[@]}"; do
   package_dir="$npm_root/platforms/$platform"
   mkdir -p "$package_dir/bin"
   install -m 0755 "$source" "$package_dir/bin/$executable"
+  install -m 0644 "$root/LICENSE" "$package_dir/LICENSE"
   npm pack "$package_dir" --pack-destination "$dist"
 done
 
+install -m 0644 "$root/LICENSE" "$npm_root/LICENSE"
 npm pack "$npm_root" --pack-destination "$dist"
