@@ -18,7 +18,7 @@ Scope rules for every release:
 | Release | Goal | Status |
 | --- | --- | --- |
 | Baseline | P0 security core (tasks 001–032) | Done |
-| v0.1 | Public developer preview: installable, documented, safe | 7/15 |
+| v0.1 | Public developer preview: installable, documented, safe | 10/15 |
 | v0.2 | Broader free integrations | 0/7 |
 | v1.0 | Stable free release | 0/5 |
 | Backlog | Advanced and potential Pro work | Deferred until demand |
@@ -49,11 +49,11 @@ P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths
 
 - [x] **B01 — CLI help, exit codes, examples.**
 - [x] **B02 — macOS arm64 and x64 release builds.** Defined in `release.yml`; not yet run.
-- [ ] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Current builds on `ubuntu-latest` may not start on Ubuntu 22.04 or Debian 11; use an older build image or musl.
+- [x] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Linux targets are now static musl binaries, checked by the release workflow. The arm64 build passed scan → off → verify → restore on Ubuntu 20.04, Debian 11, and Alpine 3.20; x64 is checked on the release runner.
 - [x] **B05 — npm wrapper over platform binaries.** No install scripts, enforced in CI. LICENSE included in tarballs.
 - [ ] **B06 — Verify first-time installs in clean environments.** npm and source installs on macOS and Linux, then `scan`, `off`, `verify`, `restore`.
-- [ ] **B07 — GitHub Release with binaries and checksums.** `release.yml` produces npm tarballs and `SHA256SUMS` only; add archives, a GitHub Release, and build attestations.
-- [ ] **B08 — Tags, versioning, and CHANGELOG.** Tag/version check exists in the publish job; no tags or CHANGELOG yet.
+- [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. Not yet run. Attestations require the repository to be public.
+- [x] **B08 — Tags, versioning, and CHANGELOG.** `CHANGELOG.md` added; CI and the release workflow fail if it has no section for the workspace version; release jobs check that the tag matches the version. Tagging `v0.1.0` is part of shipping.
 - [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
 - [ ] **D01 — Make the repository public and add SECURITY.md.** Owner decision on timing.
 

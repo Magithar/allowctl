@@ -14,8 +14,8 @@ The root package contains a small Node wrapper. Prebuilt binaries are published 
 | --- | --- |
 | macOS arm64 | `@allowctl/cli-darwin-arm64` |
 | macOS x64 | `@allowctl/cli-darwin-x64` |
-| Linux arm64 (glibc) | `@allowctl/cli-linux-arm64` |
-| Linux x64 (glibc) | `@allowctl/cli-linux-x64` |
+| Linux arm64 (static, any distribution) | `@allowctl/cli-linux-arm64` |
+| Linux x64 (static, any distribution) | `@allowctl/cli-linux-x64` |
 | Windows arm64 | `@allowctl/cli-win32-arm64` |
 | Windows x64 | `@allowctl/cli-win32-x64` |
 

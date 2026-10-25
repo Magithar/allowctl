@@ -34,7 +34,7 @@ Agent configuration formats change between releases. Newer versions than those l
 | Platform | Binary | Status |
 | --- | --- | --- |
 | macOS arm64 and x64 | Yes | Tests run in CI on arm64; live agent checks were run on macOS |
-| Linux x64 and arm64 (glibc) | Yes | Tests run in CI on x64 |
+| Linux x64 and arm64 | Yes, statically linked (musl) | Tests run in CI on x64. The binary needs no particular glibc version; the arm64 build was checked on Ubuntu 20.04, Debian 11, and Alpine |
 | Windows x64 and arm64 | Yes | The build and `--version` are checked in CI; the test suite is not yet run on Windows |
 
 Known open issue: one unexplained `INCOMPLETE` result on an isolated Claude Code home has not been reproduced. It fails safe (no false `PASS`) but may stop some fresh installs from reaching `PASS`. See [docs/p0-audit.md](docs/p0-audit.md#unexplained-incomplete-open).
@@ -50,6 +50,8 @@ npx allowctl scan --all
 ```
 
 The npm package selects a prebuilt binary for macOS, Linux, or Windows on x64 or arm64. See [packages/npm/README.md](packages/npm/README.md) for supported platforms and offline options.
+
+Or download an archive for your platform from [GitHub Releases](https://github.com/Magithar/allowctl/releases) and check it against `SHA256SUMS`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
 
 From source:
 
