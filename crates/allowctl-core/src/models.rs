@@ -295,6 +295,19 @@ pub struct PermissionRule {
     pub effective: bool,
     pub shadowed_by: Option<String>,
     pub risk: RiskAssessment,
+    /// Configured state of an MCP server grant (`pool == "mcp_server"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server: Option<McpServerState>,
+}
+
+/// What an agent's configuration says about one MCP server, independent of how
+/// risky allowctl rates it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerState {
+    /// False when the configuration turns the server off.
+    pub enabled: bool,
+    /// True when the agent runs the server's tools without confirmation.
+    pub trusted: bool,
 }
 
 impl PermissionRule {
@@ -339,6 +352,7 @@ impl PermissionRule {
             effective: true,
             shadowed_by: None,
             risk,
+            mcp_server: None,
         }
     }
 
@@ -682,6 +696,17 @@ pub enum Check {
         segments: Vec<String>,
         needle: Needle,
     },
+    /// A `[[rule]]` table in a Gemini policy file with matching fields.
+    TomlRuleContains {
+        path: PathBuf,
+        array_key: String,
+        decision: String,
+        tool: Option<Needle>,
+        mcp_name: Option<Needle>,
+        command_prefix: Option<Needle>,
+        #[serde(default)]
+        priority: Option<i64>,
+    },
 }
 
 impl Check {
@@ -692,7 +717,8 @@ impl Check {
             | Check::JsonArrayContains { path, .. }
             | Check::TomlValueEquals { path, .. }
             | Check::TomlPathEquals { path, .. }
-            | Check::TomlArrayExcludes { path, .. } => path,
+            | Check::TomlArrayExcludes { path, .. }
+            | Check::TomlRuleContains { path, .. } => path,
         }
     }
 
@@ -737,6 +763,34 @@ impl Check {
                 redacted_segments(segments),
                 needle.label
             ),
+            Check::TomlRuleContains {
+                path,
+                array_key,
+                decision,
+                tool,
+                mcp_name,
+                command_prefix,
+                priority,
+            } => {
+                let mut selector = Vec::new();
+                if let Some(tool) = tool {
+                    selector.push(format!("toolName={}", tool.label));
+                }
+                if let Some(mcp) = mcp_name {
+                    selector.push(format!("mcpName={}", mcp.label));
+                }
+                if let Some(prefix) = command_prefix {
+                    selector.push(format!("commandPrefix={}", prefix.label));
+                }
+                if let Some(priority) = priority {
+                    selector.push(format!("priority={priority}"));
+                }
+                format!(
+                    "{} {array_key} has a {decision} rule {}",
+                    path.display(),
+                    selector.join(" ")
+                )
+            }
         }
     }
 }

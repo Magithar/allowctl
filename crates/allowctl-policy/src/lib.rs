@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use allowctl_adapters::risk::{is_delegation_tool, is_network_tool, is_shell_tool, is_write_tool};
+use allowctl_adapters::risk::{
+    is_delegation_tool, is_mcp_tool, is_network_tool, is_shell_tool, is_write_tool,
+};
 use allowctl_adapters::{adapter_for, adapters};
 use allowctl_core::discovery::DiscoveryContext;
 use allowctl_core::fsutil;
@@ -745,6 +747,83 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
                 Ok(format!("{} is absent", needle.label))
             }
         }
+        Check::TomlRuleContains {
+            path,
+            array_key,
+            decision,
+            tool,
+            mcp_name,
+            command_prefix,
+            priority,
+        } => {
+            let value = read_toml(path)?;
+            let rules = value
+                .get(array_key)
+                .and_then(toml::Value::as_array)
+                .ok_or_else(|| format!("missing TOML array {array_key}"))?;
+            let found = rules.iter().any(|rule| {
+                let Some(table) = rule.as_table() else {
+                    return false;
+                };
+                if [
+                    "argsPattern",
+                    "modes",
+                    "interactive",
+                    "toolAnnotations",
+                    "subagent",
+                    "commandRegex",
+                ]
+                .iter()
+                .any(|key| table.contains_key(*key))
+                {
+                    return false;
+                }
+                if table.get("decision").and_then(toml::Value::as_str) != Some(decision) {
+                    return false;
+                }
+                if let Some(tool) = tool {
+                    let matches_tool = match table.get("toolName") {
+                        Some(toml::Value::String(value)) => tool.matches(value),
+                        Some(toml::Value::Array(values)) => values
+                            .iter()
+                            .any(|value| value.as_str().is_some_and(|value| tool.matches(value))),
+                        _ => false,
+                    };
+                    if !matches_tool {
+                        return false;
+                    }
+                }
+                if let Some(mcp) = mcp_name {
+                    if !table
+                        .get("mcpName")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|value| mcp.matches(value))
+                    {
+                        return false;
+                    }
+                }
+                if let Some(prefix) = command_prefix {
+                    if !table
+                        .get("commandPrefix")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|value| prefix.matches(value))
+                    {
+                        return false;
+                    }
+                }
+                if let Some(priority) = priority {
+                    if table.get("priority").and_then(toml::Value::as_integer) != Some(*priority) {
+                        return false;
+                    }
+                }
+                true
+            });
+            if found {
+                Ok("matching rule is present".to_string())
+            } else {
+                Err("matching rule is missing".to_string())
+            }
+        }
     }
 }
 
@@ -790,7 +869,7 @@ pub fn policy_violations(report: &ScanReport, profile: Profile) -> Vec<PolicyVio
         match scan.agent {
             AgentId::ClaudeCode => claude_violations(scan, profile, &mut violations),
             AgentId::Codex => codex_violations(scan, profile, &mut violations),
-            AgentId::GeminiCli => {}
+            AgentId::GeminiCli => gemini_violations(scan, profile, &mut violations),
         }
         // Hooks, plugins, and unmodeled permission profiles act outside the files
         // allowctl edits, so a profile cannot be reported as fully in effect.
@@ -876,6 +955,7 @@ fn claude_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Po
                 || is_write_tool(&rule.tool)
                 || is_delegation_tool(&rule.tool)
                 || rule.pool == "mcp"
+                || is_mcp_tool(&rule.tool)
                 || (profile == Profile::Off && is_network_tool(&rule.tool))
         };
         if !dangerous {
@@ -1019,6 +1099,107 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
                 .controllable(controllable),
             );
         }
+    }
+}
+
+fn gemini_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<PolicyViolation>) {
+    if let Some(mode) = scan.settings.get("defaultApprovalMode") {
+        let severity = match mode.as_str() {
+            "yolo" => Some(RiskLevel::Critical),
+            "auto_edit" => Some(RiskLevel::High),
+            "default" | "plan" => None,
+            _ => Some(RiskLevel::Medium),
+        };
+        if let Some(severity) = severity {
+            violations.push(
+                PolicyViolation::new(
+                    AgentId::GeminiCli,
+                    severity,
+                    format!("defaultApprovalMode remains '{mode}'"),
+                    scan.setting_sources.get("defaultApprovalMode").cloned(),
+                )
+                .controllable(setting_is_controllable(scan, "defaultApprovalMode")),
+            );
+        }
+    }
+    if scan.settings.get("folderTrust").map(String::as_str) == Some("false") {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::GeminiCli,
+                RiskLevel::High,
+                "folder trust is disabled; Gemini can load project settings and MCP servers without a prompt",
+                scan.setting_sources.get("folderTrust").cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "folderTrust")),
+        );
+    }
+    if scan
+        .settings
+        .get("enablePermanentToolApproval")
+        .map(String::as_str)
+        == Some("true")
+    {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::GeminiCli,
+                RiskLevel::High,
+                "permanent tool approval remains enabled",
+                scan.setting_sources
+                    .get("enablePermanentToolApproval")
+                    .cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "enablePermanentToolApproval")),
+        );
+    }
+    if scan
+        .settings
+        .get("autoAddToPolicyByDefault")
+        .map(String::as_str)
+        == Some("true")
+    {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::GeminiCli,
+                RiskLevel::Medium,
+                "approvals can still be added to policy automatically",
+                scan.setting_sources
+                    .get("autoAddToPolicyByDefault")
+                    .cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "autoAddToPolicyByDefault")),
+        );
+    }
+
+    for rule in scan.permissions.iter() {
+        if !rule.effective || !rule.is_grant() {
+            continue;
+        }
+        let dangerous = if rule.pool == "mcp_server" {
+            true
+        } else {
+            rule.risk.level == RiskLevel::Critical
+                || is_shell_tool(&rule.tool)
+                || is_write_tool(&rule.tool)
+                || is_delegation_tool(&rule.tool)
+                || rule.pool == "mcp"
+                || is_mcp_tool(&rule.tool)
+                || (profile == Profile::Off && is_network_tool(&rule.tool))
+        };
+        if !dangerous {
+            continue;
+        }
+        violations.push(
+            PolicyViolation::new(
+                AgentId::GeminiCli,
+                rule.risk.level.max(RiskLevel::High),
+                format!(
+                    "{} permission remains: {} [{}] ({})",
+                    rule.effect, rule.display, rule.id, rule.scope
+                ),
+                Some(rule.source_path.clone()),
+            )
+            .controllable(rule.controllable),
+        );
     }
 }
 

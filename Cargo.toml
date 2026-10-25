@@ -12,7 +12,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.85"
-repository = "https://github.com/Magithar/agent-scope"
+repository = "https://github.com/Magithar/allowctl"
 
 [workspace.dependencies]
 allowctl-core = { path = "crates/allowctl-core" }
@@ -20,8 +20,9 @@ allowctl-adapters = { path = "crates/allowctl-adapters" }
 allowctl-policy = { path = "crates/allowctl-policy" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 thiserror = "2"
 toml = "0.8"

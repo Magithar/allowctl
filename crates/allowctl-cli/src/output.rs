@@ -1,6 +1,7 @@
 use allowctl_core::models::{
-    AgentScan, PermissionRule, RiskLevel, ScanDiff, ScanReport, SourceFormat,
+    AgentScan, Effect, PermissionRule, RiskLevel, ScanDiff, ScanReport, SourceFormat,
 };
+use allowctl_core::redact;
 use allowctl_core::Error;
 use allowctl_core::Result;
 use allowctl_policy::{PreparedPlan, RestoreOutcome, VerifyReport};
@@ -137,6 +138,121 @@ pub fn print_scan_human(report: &ScanReport) {
         format_counts(&counts)
     );
     println!("Next: allowctl status, allowctl off --dry-run --all");
+}
+
+pub fn print_mcp_human(report: &ScanReport) {
+    let entries = mcp_entries(report);
+    if entries.is_empty() {
+        println!("No MCP servers were found.");
+        return;
+    }
+
+    println!("MCP servers");
+    for (rule, status) in &entries {
+        let name = rule.specifier.as_deref().unwrap_or(&rule.display);
+        println!(
+            "  {:<16} {:<24} {:<8} {:<8} {} [{}]",
+            rule.agent.as_str(),
+            safe(&redact::text(name)),
+            status,
+            rule.risk.level.label(),
+            safe(&rule.source_path.display().to_string()),
+            rule.scope
+        );
+        println!(
+            "    {}  grant {}",
+            safe(&rule.risk.reasons.join("; ")),
+            rule.id
+        );
+    }
+
+    let enabled = entries
+        .iter()
+        .filter(|(_, status)| *status == "enabled")
+        .count();
+    let disabled = entries
+        .iter()
+        .filter(|(_, status)| *status == "disabled")
+        .count();
+    let blocked = entries
+        .iter()
+        .filter(|(_, status)| *status == "blocked")
+        .count();
+    println!(
+        "\nSummary: {} server(s) — {} enabled, {} disabled, {} blocked",
+        entries.len(),
+        enabled,
+        disabled,
+        blocked
+    );
+}
+
+pub fn mcp_json(report: &ScanReport) -> serde_json::Value {
+    let entries = mcp_entries(report);
+    let servers = entries
+        .iter()
+        .map(|(rule, status)| {
+            let name = rule.specifier.as_deref().unwrap_or(&rule.display);
+            serde_json::json!({
+                "agent": rule.agent.as_str(),
+                "name": redact::text(name),
+                "status": status,
+                "risk": rule.risk.level.label().to_ascii_lowercase(),
+                "trusted": rule.mcp_server.is_some_and(|state| state.trusted),
+                "scope": rule.scope.as_str(),
+                "source": rule.source_path,
+                "grant_id": rule.id,
+                "blocked_by": rule.shadowed_by,
+                "detail": rule.risk.reasons.join("; "),
+            })
+        })
+        .collect::<Vec<_>>();
+    let count = |status: &str| {
+        entries
+            .iter()
+            .filter(|(_, entry_status)| *entry_status == status)
+            .count()
+    };
+    serde_json::json!({
+        "cwd": report.cwd,
+        "servers": servers,
+        "summary": {
+            "total": entries.len(),
+            "enabled": count("enabled"),
+            "disabled": count("disabled"),
+            "blocked": count("blocked"),
+        },
+    })
+}
+
+fn mcp_entries(report: &ScanReport) -> Vec<(&PermissionRule, &'static str)> {
+    let mut entries: Vec<(&PermissionRule, &'static str)> = report
+        .agents
+        .iter()
+        .filter(|scan| scan.installed)
+        .flat_map(|scan| scan.permissions.iter())
+        .filter(|rule| {
+            rule.pool == "mcp_server" && matches!(rule.effect, Effect::Allow | Effect::Ask)
+        })
+        .map(|rule| {
+            let enabled = rule.mcp_server.is_none_or(|state| state.enabled);
+            let status = if !enabled {
+                "disabled"
+            } else if !rule.effective {
+                "blocked"
+            } else {
+                "enabled"
+            };
+            (rule, status)
+        })
+        .collect();
+    entries.sort_by(|(left, _), (right, _)| {
+        left.agent
+            .as_str()
+            .cmp(right.agent.as_str())
+            .then_with(|| left.display.cmp(&right.display))
+    });
+    entries
 }
 
 pub fn print_status_human(report: &ScanReport) {

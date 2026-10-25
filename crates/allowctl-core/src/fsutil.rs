@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
@@ -70,7 +70,6 @@ pub fn atomic_write(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<(
         .parent()
         .ok_or_else(|| Error::unsafe_path(path, "path has no parent directory"))?;
 
-    let existing_mode = mode.or_else(|| unix_mode(path));
     let mut temp = tempfile::Builder::new()
         .prefix(".allowctl-")
         .tempfile_in(parent)
@@ -84,12 +83,15 @@ pub fn atomic_write(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<(
         .map_err(|error| Error::io(path, error))?;
 
     #[cfg(unix)]
-    if let Some(mode) = existing_mode {
+    if let Some(mode) = mode.or_else(|| unix_mode(path)) {
         use std::os::unix::fs::PermissionsExt;
         temp.as_file()
             .set_permissions(fs::Permissions::from_mode(mode))
             .map_err(|error| Error::io(path, error))?;
     }
+
+    #[cfg(not(unix))]
+    let _ = mode;
 
     temp.persist(path)
         .map_err(|error| Error::io(path, error.error))?;
@@ -177,31 +179,17 @@ pub fn unix_mode(path: &Path) -> Option<u32> {
     }
 }
 
+/// Flush the directory entry for `path` so a rename survives a crash. Windows
+/// cannot open a directory as a file, and NTFS journals renames itself, so this
+/// is a Unix-only step.
 pub fn sync_parent(path: &Path) -> Result<()> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    let directory = FileHandle::open(parent)?;
-    directory.sync()?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| Error::io(parent, error))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
-}
-
-struct FileHandle(fs::File);
-
-impl FileHandle {
-    fn open(path: &Path) -> Result<Self> {
-        fs::File::open(path)
-            .map(Self)
-            .map_err(|error| Error::io(path, error))
-    }
-
-    fn sync(&self) -> Result<()> {
-        #[cfg(unix)]
-        {
-            self.0
-                .sync_all()
-                .map_err(|error| Error::io(PathBuf::from("<directory>"), error))?;
-        }
-        Ok(())
-    }
 }

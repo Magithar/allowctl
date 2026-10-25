@@ -1,0 +1,110 @@
+# Allowctl task tracker
+
+Roadmap for a free, open-source launch. This file is the source of truth for task status; `docs/implementation-plan.md` records the implementation rationale.
+
+Last reconciled: 2026-10-25
+
+## Strategy
+
+Ship allowctl v0.1 as a free, local CLI. Get developers using it, collect feedback, and let real usage decide what comes next. Distribution, usability, and documentation come before new capabilities.
+
+Scope rules for every release:
+
+- Everything runs locally. No login, account, API key, or network access.
+- No billing, licensing enforcement, cloud accounts, or usage telemetry.
+- Basic permission control and security correctness stay free.
+- Security requirements are unchanged: accurate verification, no false PASS, explicit coverage limits, safe restore, and a clear line between editing agent configuration and independent enforcement.
+
+| Release | Goal | Status |
+| --- | --- | --- |
+| Baseline | P0 security core (tasks 001–032) | Done |
+| v0.1 | Public developer preview: installable, documented, safe | 7/15 |
+| v0.2 | Broader free integrations | 0/7 |
+| v1.0 | Stable free release | 0/5 |
+| Backlog | Advanced and potential Pro work | Deferred until demand |
+
+## Baseline — completed
+
+P0 discovery, lockdown, and recovery for Claude Code and Codex (001–024), verified in `docs/p0-audit.md`. Added since then, on PR #2:
+
+- **025** — Gemini CLI adapter (discovery, lockdown, verify, restore). Fixture-tested; shipped as preview.
+- **026** — MCP inventory (`allowctl mcp`), Claude MCP deny coverage, `disabledMcpjsonServers` enforcement.
+- **031** — npm wrapper, six platform packages, shell completions.
+- **032** — Agent Skill (`skills/allowctl/`) with read-only-by-default workflows.
+
+## v0.1 — Public developer preview
+
+P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths, `scan`/`off`/`readonly`/`revoke`/`verify`/`restore`, documented coverage limits, and a tested rollback flow.
+
+### Stabilize
+
+- [x] **A01 — Commit final baseline changes.** Including `serde_json` `preserve_order`, so rewritten settings keep their key order.
+- [ ] **A02 — Finalize PR #2.** Pushed and CI green; needs review.
+- [ ] **A03 — Review and merge PR #2.** Also required before `release.yml` can be started by hand.
+- [x] **A04 — Compatibility matrix.** README "Compatibility" section: tested agent versions, evidence, platforms.
+- [x] **A05 — Document open INCOMPLETE and security limits.** README limitations and compatibility notes, `docs/threat-model.md`, `docs/p0-audit.md`.
+- [x] **A06 — Check history and release files for secrets.** Only fake test values were found.
+
+### Distribute
+
+- [x] **B01 — CLI help, exit codes, examples.**
+- [x] **B02 — macOS arm64 and x64 release builds.** Defined in `release.yml`; not yet run.
+- [ ] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Current builds on `ubuntu-latest` may not start on Ubuntu 22.04 or Debian 11; use an older build image or musl.
+- [x] **B05 — npm wrapper over platform binaries.** No install scripts, enforced in CI. LICENSE included in tarballs.
+- [ ] **B06 — Verify first-time installs in clean environments.** npm and source installs on macOS and Linux, then `scan`, `off`, `verify`, `restore`.
+- [ ] **B07 — GitHub Release with binaries and checksums.** `release.yml` produces npm tarballs and `SHA256SUMS` only; add archives, a GitHub Release, and build attestations.
+- [ ] **B08 — Tags, versioning, and CHANGELOG.** Tag/version check exists in the publish job; no tags or CHANGELOG yet.
+- [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
+- [ ] **D01 — Make the repository public and add SECURITY.md.** Owner decision on timing.
+
+Not required for v0.1:
+
+- **B04 — Windows test suite in CI.** Builds are produced; tests do not run on Windows yet.
+- **B10 — crates.io publish.** The `allowctl` name is free; requires publishing four crates in dependency order.
+
+## v0.2 — Broader free compatibility
+
+P1 · Prioritize issues reported by early users over this list.
+
+- [ ] **027 — Interactive grant picker.**
+- [ ] **029 — Managed-policy conflict analysis and override reporting.**
+- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.**
+- [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.**
+- [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
+- [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
+- [ ] **E04 — Usability fixes from first feedback.**
+
+## v1.0 — Stable free release
+
+- [ ] **F01 — Resolve significant compatibility issues reported by users.**
+- [ ] **F02 — Live regression checks against current agent versions.** Including a model-driven Codex session.
+- [ ] **F03 — Automated, repeatable release pipeline.** Builds, attestations, npm publish, changelog.
+- [ ] **F04 — Stable command semantics, JSON schema, and exit codes.**
+- [ ] **F05 — Complete documentation of security guarantees and limits.**
+
+## Deferred backlog
+
+Not scheduled. Revisit after 30–60 days of public availability, based on what users ask for.
+
+Advanced free features:
+
+- **028** — Claude `~/.claude.json` mutation behind explicit opt-in.
+- **030** — Additional profile: preserve network, deny credential reads.
+- **034** — Signed state manifests or optional secret encryption.
+- **036–045** — Task-scoped and expiring grants, and an enforcement gateway.
+- **046–053** — Watch mode, drift detection, alerts, trend reporting, long-running service.
+
+Potential Pro, research only (no implementation, no release date):
+
+- Multi-machine auditing, scheduled enforcement, team governance, centralized reporting, dashboards.
+- Pursue only if users repeatedly ask for them. Basic permission control and security correctness are never paywalled.
+
+## Open decisions
+
+- Independent human authorization for `restore` and future `grant` is not solved; same-user signals are not trusted.
+- Gemini CLI is superseded upstream by Antigravity CLI; decide whether to keep Gemini support in maintenance mode.
+- Codex enforcement is verified through configuration resolution, not a model-driven `codex exec` session.
+
+## Maintenance
+
+Update this file in the same change that completes a task. Mark the checkbox, update the release counts, and keep evidence in the commit message or linked documentation.

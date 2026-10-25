@@ -1,0 +1,23 @@
+{
+  "name": "@allowctl/cli-linux-arm64",
+  "version": "0.1.0",
+  "description": "Prebuilt allowctl binary for Linux arm64",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Magithar/allowctl.git",
+    "directory": "packages/npm/platforms/linux-arm64"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/allowctl"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@allowctl/cli-darwin-x64",
+  "version": "0.1.0",
+  "description": "Prebuilt allowctl binary for macOS x64",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Magithar/allowctl.git",
+    "directory": "packages/npm/platforms/darwin-x64"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/allowctl"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,186 @@
+# allowctl command reference
+
+All commands edit local configuration only. No command needs a login, token, API key,
+or network access.
+
+## Global options
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | Print structured JSON. May appear before or after the subcommand. |
+| `--help` | Show help for the command. |
+| `--version` | Print the installed version. |
+
+Agent IDs accepted by `--agent`:
+
+- `claude` — Claude Code
+- `codex` — OpenAI Codex
+- `gemini` — Gemini CLI
+
+## Read-only inspection
+
+### `allowctl scan [--all] [--agent <id>] [--json]`
+
+Discovers configuration, permissions, findings, and coverage. `scan --all` includes
+every supported agent; `scan --agent claude` limits discovery to one agent.
+
+Important JSON fields:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `tool_version` | Report compatibility and binary version. |
+| `cwd` | Directory the scan ran in. |
+| `agents[].installed` | Whether that agent's configuration was detected. |
+| `agents[].sources[]` | Files and scopes discovered, with readable/mutable state. |
+| `agents[].permissions[]` | Modeled rules. Use `id`, `display`, `effective`, `risk`. |
+| `agents[].findings[]` | Higher-level risk findings. |
+| `agents[].coverage` | `discovery`, `enforcement`, and `unknown_access`. |
+| `agents[].warnings[]` | Conditions that limit the scan's conclusions. |
+
+Permission rules include `effect` (`allow`, `deny`, `ask`), `pool`, `tool`, `scope`,
+`source_path`, `controllable`, `effective`, `shadowed_by`, and `risk`. The exact rule
+text is deliberately not serialized. Use `display` and `id` in reports.
+
+### `allowctl status [--json]`
+
+Compact risk view across agents: counts by severity and highest-risk grants. This is
+the fastest read-only answer to "how exposed is this machine?" It does not provide
+the full source/coverage detail of `scan`.
+
+### `allowctl mcp [--agent <id>] [--json]`
+
+Inventories MCP servers as `enabled`, `disabled`, or `blocked`.
+
+| JSON field | Meaning |
+| --- | --- |
+| `cwd` | Directory used for project `.mcp.json` lookup. |
+| `servers[].agent`, `.name` | Owning agent and redacted server name. |
+| `servers[].status` | `enabled`, `disabled`, or `blocked`. |
+| `servers[].risk` | `critical`, `high`, `medium`, `low`, or `unknown`. |
+| `servers[].trusted` | Whether the server is explicitly trusted. |
+| `servers[].scope`, `.source` | Where the server is configured. |
+| `servers[].grant_id` | Permission grant ID suitable for `revoke`. |
+| `servers[].blocked_by` | Rule that blocks an otherwise enabled server. |
+| `servers[].detail` | Risk reasons. |
+| `summary` | `total`, `enabled`, `disabled`, and `blocked` counts. |
+
+### `allowctl diff [--json]`
+
+Compares the two most recent saved scans. A dry-run also saves a scan, so the
+comparison may include a planning scan as well as an applied change. Use it to explain
+what changed, not as proof that a write occurred.
+
+### `allowctl completions <bash|zsh|fish|powershell|elvish>`
+
+Prints a completion script to stdout. It does not read configuration or create state.
+
+## Mutating commands
+
+Every mutation requires `--yes` in a non-interactive session. `--yes` is a prompt
+suppression flag, not user authorization. Always dry-run first.
+
+### `allowctl off --all|--agent <id> [--dry-run] [--yes]`
+
+Denies shell, writes, edits, agent delegation, MCP, and network tools. Also revokes
+Codex project trust and writable roots.
+
+### `allowctl readonly --all|--agent <id> [--dry-run] [--yes]`
+
+Preserves reads and network access while denying shell, writes, edits, delegation,
+MCP, and sandbox escalation. Codex project trust and additional read roots are
+preserved.
+
+### `allowctl revoke --grant <id> [--grant <id> ...] [--dry-run] [--yes]`
+
+Revokes only the named grants. IDs come from a fresh scan or MCP inventory. `revoke`
+does not enforce a profile, so new grants created later are unaffected. It cannot be
+combined with `--all` or `--agent`.
+
+### Plan JSON
+
+`--dry-run --json` returns:
+
+| Field | Meaning |
+| --- | --- |
+| `operation_id` | Identifier for this planned operation. |
+| `profile` | `off`, `readonly`, or the internal profile used for targeted revoke. |
+| `grant_ids` | Selected grant IDs. |
+| `dry_run` | `true` for a plan. |
+| `already_compliant` | No further edits are needed for the selected scope. |
+| `agents[]` | Agents included in the plan. |
+| `files[]` | `path`, `scope`, `format`, `changes`, `before_hash`, `after_hash`. |
+| `checks[]` | Post-apply checks the plan expects to pass. |
+| `warnings[]` | Conditions that limit the result. |
+| `skipped[]` | Items intentionally not edited, with a reason. |
+
+### Apply JSON
+
+A successful non-dry-run apply with `--json` returns `operation_id`, `profile`,
+`grant_ids`, `already_compliant`, `snapshot_id`, `files[]`, `warnings[]`, `skipped[]`,
+and a nested `verify` object. Record `snapshot_id`; it is the input to `restore`.
+
+If `off` or `readonly` exits `0` but reports residual access, the policy is applied but
+incomplete. Do not turn that into a claim of full lockdown.
+
+### `allowctl verify [--agent <id>] [--json]`
+
+Re-evaluates the checks saved by the last operation for the agents that operation
+targeted. A grant-targeted operation only checks those grants, so unrelated
+permissions are not reported as violations.
+
+| JSON field | Meaning |
+| --- | --- |
+| `operation_id`, `profile`, `grant_ids` | The operation being verified. |
+| `snapshot_id` | Snapshot created before the operation. |
+| `passed` | All checks passed and no residual access remains. |
+| `control_failures` | Checks allowctl can control that failed. |
+| `residual` | Residual items outside allowctl's control. |
+| `checks[]` | Individual check descriptions, status, and detail. |
+| `violations[]` | Remaining access, with `controllable` and `severity`. |
+| `coverage[]` | Per-agent discovery/enforcement state and unknown-access count. |
+
+Exit code `2` means verification is not clean. Distinguish `control_failures` from
+`residual`; they call for different explanations.
+
+### `allowctl restore [--snapshot <id>] [--force] [--yes]`
+
+Restores a snapshot. **The default is the latest snapshot, which may not be the one
+you intend.** Always pass the snapshot ID returned by the apply operation you are
+undoing. If the ID is unknown, do not run `restore`; inspect the operation output or
+ask the user.
+
+Restore refuses to overwrite files that changed after the snapshot unless `--force`
+is passed. `--force` can discard unrelated edits and must be an explicit user choice.
+
+## Standard safe sequence
+
+```sh
+# 1. Audit
+allowctl scan --agent claude --json
+allowctl mcp --agent claude --json
+
+# 2. Plan
+allowctl readonly --agent claude --dry-run --json
+
+# 3. Get explicit approval for the exact command and scope
+
+# 4. Apply
+allowctl readonly --agent claude --yes --json
+
+# 5. Verify
+allowctl verify --agent claude --json
+
+# 6. Undo only on request, using the recorded snapshot ID (restore has no dry run)
+allowctl restore --snapshot <snapshot-id> --yes --json
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. `off`/`readonly` can exit `0` while reporting `INCOMPLETE` residual access. |
+| `1` | Operational error: I/O, parse failure, conflict, unsafe path, or missing state. |
+| `2` | Verification failure, or a refused non-interactive mutation without `--yes`. |
+
+`verify` exits `2` for failed checks and for residual access outside allowctl's
+control. `off` and `readonly` exit `2` only when a controllable check fails.
