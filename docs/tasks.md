@@ -60,7 +60,7 @@ P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths
 - [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. Not yet run. Attestations require the repository to be public.
 - [x] **B08 — Tags, versioning, and CHANGELOG.** `CHANGELOG.md` added; CI and the release workflow fail if it has no section for the workspace version; release jobs check that the tag matches the version. Tagging `v0.1.0` is part of shipping.
 - [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
-- [x] **B11 — Live Claude Code check on the release candidate.** 2026-10-25, allowctl `453a5d2`, Claude Code 2.1.296: after `readonly`, Write and Bash could not run, including with both bypass flags. `scripts/claude-runtime-check.sh` now saves its token so reruns need no sign-in. Verdict INCOMPLETE from the server policy cache (E05).
+- [x] **B11 — Live Claude Code check on the release candidate.** 2026-10-25, allowctl `453a5d2`, Claude Code 2.1.296: after `readonly`, Write and Bash could not run, including with both bypass flags. `scripts/claude-runtime-check.sh` now saves its token so reruns need no sign-in. Verdict INCOMPLETE from the server policy cache (E05). The check now also tests `off` with the same three sessions and that `restore` returns settings byte for byte; `.github/workflows/claude-runtime-check.yml` runs it weekly and on demand once the `CLAUDE_CODE_OAUTH_TOKEN` secret is set. `off` not yet run live.
 - [ ] **D01 — Make the repository public and add SECURITY.md.** Owner decision on timing.
 - [ ] **D02 — Document macOS Gatekeeper for archive downloads.** The macOS binaries are not Developer ID signed, so a browser download is likely to be blocked; npm, `curl`, and `gh` downloads are not. Document the workaround, or add signing and notarization later.
 
@@ -85,7 +85,7 @@ P1 · Prioritize issues reported by early users over this list.
 ## v1.0 — Stable free release
 
 - [ ] **F01 — Resolve significant compatibility issues reported by users.**
-- [ ] **F02 — Live regression checks against current agent versions.** Including a model-driven Codex session.
+- [ ] **F02 — Live regression checks against current agent versions.** Claude Code: weekly workflow added (needs the token secret). Still needed: a model-driven Codex session, and Gemini CLI.
 - [ ] **F03 — Automated, repeatable release pipeline.** Builds, attestations, npm publish, changelog.
 - [ ] **F04 — Stable command semantics, JSON schema, and exit codes.**
 - [ ] **F05 — Complete documentation of security guarantees and limits.**
