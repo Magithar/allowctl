@@ -1,0 +1,135 @@
+name: Release
+
+# Builds the six platform binaries and the npm tarballs. It runs only when
+# started by hand. Publishing to npm is a separate job that is skipped unless
+# `publish` is checked, runs only from a version tag, and waits for approval
+# in the `npm-publish` environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the built packages to npm (requires a v* tag and environment approval)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, exe: allowctl, native: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, exe: allowctl, native: false }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, exe: allowctl, native: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, exe: allowctl, native: true }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, exe: allowctl.exe, native: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, exe: allowctl.exe, native: false }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        if: matrix.native
+        run: |
+          binary=target/${{ matrix.target }}/release/${{ matrix.exe }}
+          "$binary" --version
+          "$binary" completions bash > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          if-no-files-found: error
+
+  package:
+    name: npm packages
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: artifacts
+      - name: Stage binaries where the packaging script expects them
+        run: |
+          for dir in artifacts/binary-*; do
+            target=${dir#artifacts/binary-}
+            mkdir -p "target/$target/release"
+            cp "$dir"/* "target/$target/release/"
+          done
+      - run: npm test --prefix packages/npm
+      - name: Pack
+        env:
+          ALLOWCTL_NPM_NO_BUILD: '1'
+        run: |
+          ./scripts/package-npm.sh \
+            aarch64-apple-darwin x86_64-apple-darwin \
+            aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu \
+            aarch64-pc-windows-msvc x86_64-pc-windows-msvc
+          (cd packages/npm/dist && sha256sum *.tgz > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: packages/npm/dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: package
+    if: inputs.publish && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          registry-url: https://registry.npmjs.org
+      - name: Tag matches the workspace version
+        run: |
+          version=$(node -p 'require("./packages/npm/package.json").version')
+          test "${GITHUB_REF_NAME}" = "v${version}" || {
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}" >&2
+            exit 1
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: dist
+      - name: Verify checksums
+        run: (cd dist && sha256sum --check SHA256SUMS)
+      - name: Publish platform packages, then the wrapper
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for tarball in dist/allowctl-cli-*.tgz; do
+            npm publish "$tarball" --provenance --access public
+          done
+          npm publish dist/allowctl-[0-9]*.tgz --provenance --access public

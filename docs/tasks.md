@@ -64,7 +64,7 @@ P1 · 4/11 complete
 - [x] **032 — Agent Skill for allowctl.** Added `skills/allowctl/` with read-only-by-default workflows, mutation approval rules, command and safety references, and `scripts/validate-skills.mjs`.
 - [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.**
 - [ ] **034 — Signed state manifests or optional secret encryption.**
-- [ ] **035 — Release automation plus integration and security test harness.**
+- [ ] **035 — Release automation plus integration and security test harness.** In progress: `.github/workflows/ci.yml` (fmt, clippy, tests on Linux and macOS, MSRV, Windows build, npm wrapper on Node 18 and 22, skill validation) and `.github/workflows/release.yml` (manual six-target build, npm tarballs with SHA256SUMS, approval-gated publish). Not yet run; no release has been published.
 
 ## Phase 4 — Task-based dynamic permissions
 
