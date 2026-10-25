@@ -25,7 +25,7 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 
 | Agent | Status | Last tested version | Evidence |
 | --- | --- | --- | --- |
-| Claude Code | Supported | 2.1.296 (2026-10-21) | A live runtime check on macOS: real `Write` and `Bash` calls, including bypass attempts, were denied after `off` ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
+| Claude Code | Supported | 2.1.296 (2026-10-25) | A live runtime check on macOS against the v0.1 candidate: after `readonly`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions` ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
 | OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
 | Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
 
@@ -37,7 +37,7 @@ Agent configuration formats change between releases. Newer versions than those l
 | Linux x64 and arm64 | Yes, statically linked (musl) | Tests run in CI on x64. The binary needs no particular glibc version; the arm64 build was checked on Ubuntu 20.04, Debian 11, and Alpine |
 | Windows x64 and arm64 | Yes | The build and `--version` are checked in CI; the test suite is not yet run on Windows |
 
-Known open issue: one unexplained `INCOMPLETE` result on an isolated Claude Code home has not been reproduced. It fails safe (no false `PASS`) but may stop some fresh installs from reaching `PASS`. See [docs/p0-audit.md](docs/p0-audit.md#unexplained-incomplete-open).
+Known issue: when Claude Code has cached a server-managed policy (`~/.claude/remote-settings.json`), allowctl reports it as residual access, so the result is `INCOMPLETE` and `verify` exits 2, even if the cache holds no policy. It fails safe (no false `PASS`). See [docs/p0-audit.md](docs/p0-audit.md#incomplete-in-the-isolated-home-explained).
 
 ## Install
 

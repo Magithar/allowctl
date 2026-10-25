@@ -18,8 +18,8 @@ Scope rules for every release:
 | Release | Goal | Status |
 | --- | --- | --- |
 | Baseline | P0 security core (tasks 001–032) | Done |
-| v0.1 | Public developer preview: installable, documented, safe | 14/17 |
-| v0.2 | Broader free integrations | 0/7 |
+| v0.1 | Public developer preview: installable, documented, safe | 15/18 |
+| v0.2 | Broader free integrations | 0/8 |
 | v1.0 | Stable free release | 0/5 |
 | Backlog | Advanced and potential Pro work | Deferred until demand |
 
@@ -60,6 +60,7 @@ P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths
 - [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. Not yet run. Attestations require the repository to be public.
 - [x] **B08 — Tags, versioning, and CHANGELOG.** `CHANGELOG.md` added; CI and the release workflow fail if it has no section for the workspace version; release jobs check that the tag matches the version. Tagging `v0.1.0` is part of shipping.
 - [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
+- [x] **B11 — Live Claude Code check on the release candidate.** 2026-10-25, allowctl `453a5d2`, Claude Code 2.1.296: after `readonly`, Write and Bash could not run, including with both bypass flags. `scripts/claude-runtime-check.sh` now saves its token so reruns need no sign-in. Verdict INCOMPLETE from the server policy cache (E05).
 - [ ] **D01 — Make the repository public and add SECURITY.md.** Owner decision on timing.
 - [ ] **D02 — Document macOS Gatekeeper for archive downloads.** The macOS binaries are not Developer ID signed, so a browser download is likely to be blocked; npm, `curl`, and `gh` downloads are not. Document the workaround, or add signing and notarization later.
 
@@ -79,6 +80,7 @@ P1 · Prioritize issues reported by early users over this list.
 - [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
 - [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
 - [ ] **E04 — Usability fixes from first feedback.**
+- [ ] **E05 — Report the Claude server-managed policy cache as residual only when it holds policy.** Today any `~/.claude/remote-settings.json` makes the result INCOMPLETE; a signed-in session can create it with no policy in it (`docs/p0-audit.md`). Candidate for v0.1 if early users hit it.
 
 ## v1.0 — Stable free release
 
