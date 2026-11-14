@@ -53,6 +53,12 @@ The npm package selects a prebuilt binary for macOS, Linux, or Windows on x64 or
 
 Or download an archive for your platform from [GitHub Releases](https://github.com/Magithar/allowctl/releases) and check it against `SHA256SUMS`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
 
+On macOS, the binaries are not yet signed with an Apple Developer ID. An archive downloaded in a browser is quarantined, and Gatekeeper refuses to run the binary ("cannot be opened because the developer cannot be verified"). Installs with npm, `curl`, or `gh release download` are not affected. If you downloaded in a browser, check the archive against `SHA256SUMS` first, then remove the quarantine flag from the extracted binary:
+
+```sh
+xattr -d com.apple.quarantine ./allowctl
+```
+
 From source:
 
 ```sh
@@ -234,6 +240,10 @@ See [docs/tasks.md](docs/tasks.md) for the active roadmap, and [docs/architectur
 - The Gemini adapter models user/project settings, trusted folders, MCP servers, and TOML policy rules. Workspace policy files are not loaded by Gemini itself; admin policy, extensions, hooks, custom tools, and a trusted folder remain residual.
 - Conditional Gemini policy rules (`argsPattern`, `commandRegex`, `modes`, `interactive`, `toolAnnotations`, `subagent`) are reported as warnings and are not used to prove that access was removed.
 - Gemini CLI has been superseded upstream by Antigravity CLI; this adapter targets Gemini CLI configuration only.
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
