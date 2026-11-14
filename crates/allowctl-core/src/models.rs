@@ -531,6 +531,19 @@ pub struct ScanReport {
     pub created_at: String,
     pub cwd: PathBuf,
     pub agents: Vec<AgentScan>,
+    /// Agents found on the machine that allowctl has no adapter for. Their
+    /// permissions were not read, restricted, or verified.
+    #[serde(default)]
+    pub unsupported_agents: Vec<UnsupportedAgent>,
+}
+
+/// An agent detected by its configuration location but not supported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedAgent {
+    pub id: String,
+    pub name: String,
+    /// The configuration location whose existence revealed the agent.
+    pub evidence: PathBuf,
 }
 
 impl ScanReport {
@@ -542,6 +555,7 @@ impl ScanReport {
             created_at: chrono::Utc::now().to_rfc3339(),
             cwd,
             agents,
+            unsupported_agents: Vec::new(),
         }
     }
 

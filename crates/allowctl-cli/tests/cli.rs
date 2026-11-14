@@ -83,6 +83,11 @@ impl Fixture {
             .env("CLAUDE_JSON_PATH", self.home.join(".claude.json"))
             .env("GEMINI_CLI_HOME", &self.home)
             .env("ALLOWCTL_HOME", &self.state)
+            // Keep the developer's own agent locations out of the fixture.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CURSOR_CONFIG_DIR")
+            .env_remove("COPILOT_HOME")
+            .env_remove("GROK_HOME")
             .stdin(std::process::Stdio::null())
             .output()
             .expect("run allowctl")
@@ -1721,4 +1726,52 @@ fn home_reached_through_a_symlink_is_edited_once() {
         .as_array()
         .is_none_or(|allow| allow.is_empty()));
     assert_eq!(run(&["verify"]).status.code(), Some(0));
+}
+
+#[test]
+fn unsupported_agents_are_reported_but_never_read_or_modified() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    let cursor_config = fixture.home.join(".cursor").join("cli-config.json");
+    fs::create_dir_all(cursor_config.parent().unwrap()).expect("cursor dir");
+    let cursor_contents = r#"{"permissions":{"allow":["Shell(rm)"],"deny":[]}}"#;
+    fs::write(&cursor_config, cursor_contents).expect("cursor config");
+    fs::create_dir_all(fixture.home.join(".grok")).expect("grok dir");
+
+    let scan = fixture.json(&["scan", "--all", "--json"]);
+    let unsupported = scan["unsupported_agents"].as_array().expect("unsupported");
+    let ids: Vec<&str> = unsupported
+        .iter()
+        .map(|agent| agent["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["cursor", "grok"]);
+    // Only the location is reported, never the agent's own rules.
+    assert!(!scan.to_string().contains("Shell(rm)"));
+
+    let human = fixture.run_ok(&["scan"]);
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(human.contains("Other agents found (not supported"));
+    assert!(human.contains("Cursor"));
+    assert!(human.contains("2 unsupported agent(s) found"));
+
+    let status = fixture.run_ok(&["status"]);
+    let status = String::from_utf8_lossy(&status.stdout);
+    assert!(status.contains("permissions were not checked: Cursor, Grok Build."));
+
+    // Naming one agent scans only that agent.
+    let claude_only = fixture.json(&["scan", "--agent", "claude", "--json"]);
+    assert_eq!(claude_only["unsupported_agents"], serde_json::json!([]));
+
+    fixture.run(&["off", "--all", "--yes"]);
+    let verify = fixture.run(&["verify"]);
+    let verify_human = String::from_utf8_lossy(&verify.stdout);
+    assert!(
+        verify_human.contains("Not checked (unsupported): Cursor, Grok Build"),
+        "{verify_human}"
+    );
+    let verify_json = fixture.run(&["verify", "--json"]);
+    let verify_json: Value = serde_json::from_slice(&verify_json.stdout).expect("verify json");
+    assert_eq!(verify_json["unsupported_agents"][0]["id"], "cursor");
+
+    assert_eq!(fs::read_to_string(&cursor_config).unwrap(), cursor_contents);
 }

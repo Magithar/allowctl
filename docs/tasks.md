@@ -80,6 +80,7 @@ P1 · Prioritize issues reported by early users over this list.
 - [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
 - [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
 - [ ] **E04 — Usability fixes from first feedback.**
+- [x] **E06 — Name unsupported agents instead of ignoring them.** `scan`, `status`, and `verify` list agents found by their default configuration location (Cursor, Copilot CLI, Grok Build, Windsurf, opencode, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, Aider) and say their permissions were not checked. Existence check only; their files are never opened. Full adapters for these agents are future work, starting with Cursor.
 - [ ] **E05 — Report the Claude server-managed policy cache as residual only when it holds policy.** Today any `~/.claude/remote-settings.json` makes the result INCOMPLETE; a signed-in session can create it with no policy in it (`docs/p0-audit.md`). Candidate for v0.1 if early users hit it.
 
 ## v1.0 — Stable free release

@@ -30,6 +30,7 @@ pub fn print_scan_human(report: &ScanReport) {
     let installed: Vec<&AgentScan> = report.installed_agents().collect();
     if installed.is_empty() {
         println!("\nNo supported agent configuration was found.");
+        print_unsupported(report);
         return;
     }
 
@@ -130,6 +131,8 @@ pub fn print_scan_human(report: &ScanReport) {
         }
     }
 
+    print_unsupported(report);
+
     let counts = risk_counts(report.grants());
     println!(
         "\nSummary: {} installed agent(s), {} grant(s) — {}",
@@ -137,6 +140,12 @@ pub fn print_scan_human(report: &ScanReport) {
         report.grants().count(),
         format_counts(&counts)
     );
+    if !report.unsupported_agents.is_empty() {
+        println!(
+            "         {} unsupported agent(s) found; their permissions were not checked",
+            report.unsupported_agents.len()
+        );
+    }
     println!("Next: allowctl status, allowctl off --dry-run --all");
 }
 
@@ -274,6 +283,17 @@ pub fn print_status_human(report: &ScanReport) {
             scan.coverage.enforcement.to_string()
         );
     }
+    for agent in &report.unsupported_agents {
+        println!(
+            "{:<20} {:<10} {:>7} {:<10} {:<10} {:<10}",
+            safe(&agent.name),
+            "yes",
+            "-",
+            "unknown",
+            "none",
+            "none"
+        );
+    }
 
     let mut grants: Vec<&PermissionRule> = report.grants().collect();
     grants.sort_by(|a, b| {
@@ -304,6 +324,13 @@ pub fn print_status_human(report: &ScanReport) {
     if unknowns > 0 {
         println!(
             "\n{unknowns} access path(s) are outside allowctl's control (credentials, sessions, hooks, plugins, or MCP tools)."
+        );
+    }
+    if !report.unsupported_agents.is_empty() {
+        println!(
+            "\n{} agent(s) are not supported by allowctl, so their permissions were not checked: {}.",
+            report.unsupported_agents.len(),
+            unsupported_names(report)
         );
     }
     println!("\nRecommended next step: allowctl off --dry-run --all");
@@ -441,8 +468,23 @@ pub fn print_verify_human(report: &VerifyReport) {
         );
     }
 
+    if !report.scan.unsupported_agents.is_empty() {
+        println!(
+            "  Not checked (unsupported): {}",
+            unsupported_names(&report.scan)
+        );
+    }
+
     if report.passed() {
-        println!("\nPASS: applied restrictions are in effect.");
+        if report.scan.unsupported_agents.is_empty() {
+            println!("\nPASS: applied restrictions are in effect.");
+        } else {
+            println!(
+                "\nPASS: applied restrictions are in effect for the supported agents above. \
+                 This says nothing about {}.",
+                unsupported_names(&report.scan)
+            );
+        }
     } else if report.control_failures() == 0 {
         println!(
             "\nINCOMPLETE: applied edits verify, but {residual} access path(s) remain outside allowctl's control."
@@ -563,6 +605,7 @@ pub fn verify_json(report: &VerifyReport) -> serde_json::Value {
             "enforcement": scan.coverage.enforcement.label(),
             "unknown_access": scan.coverage.unknown_access.len(),
         })).collect::<Vec<_>>(),
+        "unsupported_agents": &report.scan.unsupported_agents,
     })
 }
 
@@ -616,6 +659,29 @@ fn format_name(format: SourceFormat) -> &'static str {
         SourceFormat::Json => "json",
         SourceFormat::Toml => "toml",
     }
+}
+
+fn print_unsupported(report: &ScanReport) {
+    if report.unsupported_agents.is_empty() {
+        return;
+    }
+    println!("\nOther agents found (not supported: their permissions were not checked)");
+    for agent in &report.unsupported_agents {
+        println!(
+            "  {:<20} {}",
+            safe(&agent.name),
+            safe(&agent.evidence.display().to_string())
+        );
+    }
+}
+
+fn unsupported_names(report: &ScanReport) -> String {
+    report
+        .unsupported_agents
+        .iter()
+        .map(|agent| safe(&agent.name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn short_id(id: &str) -> &str {

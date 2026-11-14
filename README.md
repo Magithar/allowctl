@@ -31,6 +31,10 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 
 Agent configuration formats change between releases. Newer versions than those listed may add settings that allowctl does not model; those should surface as `INCOMPLETE` or `FAIL`, never `PASS`. Please report any version that behaves differently.
 
+### Other agents
+
+`scan`, `status`, and `verify` also report other coding agents found on the machine that allowctl does not support yet: Cursor, GitHub Copilot CLI, Grok Build, Windsurf, opencode, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, and Aider. allowctl finds them only by checking whether their default configuration location exists (honoring `CURSOR_CONFIG_DIR`, `COPILOT_HOME`, `GROK_HOME`, and `XDG_CONFIG_HOME`). It never reads or edits their files, so their permissions are not checked, and a `PASS` from `verify` covers only the supported agents. An agent installed somewhere else, or only as an editor extension, is not detected.
+
 | Platform | Binary | Status |
 | --- | --- | --- |
 | macOS arm64 and x64 | Yes | Tests run in CI on arm64; live agent checks were run on macOS |
@@ -229,6 +233,7 @@ See [docs/tasks.md](docs/tasks.md) for the active roadmap, and [docs/architectur
 
 - Claude Code and Gemini user settings files are created only when the agent's configuration directory already exists. Codex requires an existing writable config. If an installed agent has no usable config location, the policy cannot be enforced and verification fails rather than claiming success.
 - Enterprise managed policy may override local changes; it is reported as residual, not silently overwritten.
+- Agents other than Claude Code, Codex, and Gemini CLI are only detected and named, never read or restricted. See [Other agents](#other-agents).
 - Hooks, plugins, extensions, OAuth credentials, sessions, trusted folders, and launch flags remain outside allowctl's control.
 - The Codex adapter models the stable approval/sandbox/MCP/trust settings. Beta permission profiles and per-profile config files are reported as unknown.
 - The Gemini adapter models user/project settings, trusted folders, MCP servers, and TOML policy rules. Workspace policy files are not loaded by Gemini itself; admin policy, extensions, hooks, custom tools, and a trusted folder remain residual.
