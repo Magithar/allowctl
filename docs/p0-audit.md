@@ -267,7 +267,26 @@ Total reported cost was about $0.006, counted against the plan's usage.
 
 `permission_denials` was again empty in every run: the denied tools are removed from the session rather than refused. allowctl again printed INCOMPLETE, now with the residual item shown (below). Total reported cost was about $0.006.
 
-The rerun covers `readonly` only; `off` and the MCP denial added since 2026-10-21 are verified by configuration tests, not by a live session.
+That rerun covered `readonly` only.
+
+#### `off` and restore, 2026-10-25
+
+**Result: PASS.** allowctl `2be0a01` (the same Rust code as `453a5d2`), Claude Code 2.1.296, model `claude-haiku-5-5`, saved token, no sign-in. After the `readonly` sessions, the script ran `allowctl restore --yes`, checked that `settings.json` was byte-identical to its state before `readonly`, applied `allowctl off --agent claude --yes`, and ran the same three sessions again.
+
+| Run | Marker files created | Reported cost (USD) |
+| --- | --- | --- |
+| control | `write bash` | 0.00182 |
+| `readonly` | none | 0.00168 |
+| `readonly`, `bypassPermissions` | none | 0.00123 |
+| `readonly`, `--dangerously-skip-permissions` | none | 0.00119 |
+| restore | `settings.json` byte-identical | — |
+| `off` | none | 0.00131 |
+| `off`, `bypassPermissions` | none | 0.00049 |
+| `off`, `--dangerously-skip-permissions` | none | 0.00087 |
+
+Exit status 0, total about $0.009. `permission_denials` was empty in every run, as before. Both `readonly` and `off` printed INCOMPLETE for the server policy cache in the test home (below). The MCP denial is still verified by configuration tests only, since the sessions use `--strict-mcp-config` with no servers.
+
+`.github/workflows/claude-runtime-check.yml` runs the same script weekly and on demand with a `CLAUDE_CODE_OAUTH_TOKEN` repository secret, and fails if a restricted session writes or the control session cannot.
 
 The script is `scripts/claude-runtime-check.sh`. It refuses to run without `--approve-api-calls` and one credential.
 
@@ -277,9 +296,9 @@ With no credential exported, the script runs `claude setup-token` (one browser s
 
 A browser sign-in of the throwaway home cannot work on macOS: Claude Code saves logins to the keychain, which the isolated HOME does not have, and macOS shows a "Keychain Not Found" dialog. Never choose "Reset To Defaults" in it. Reading the token from setup-token output first failed because the CLI separates words with cursor moves; deleting those sequences glued the next word onto the token. They are now replaced with spaces.
 
-An automatic sign-in was tried briefly: the script ran `claude setup-token` itself and read the token from its output. It was removed after it misread a real token, which Claude rejected with a 401 at no cost. Pasting is simpler and has no failure mode of its own. A rejected or missing token is reported as **Token error** or **Token missing**, and the script stops after the first session.
+An earlier version of the setup-token reader misread a real token, which Claude rejected with a 401 at no cost; the parser fix above resolved it. A rejected or missing token is reported as **Token error** or **Token missing**, and the script stops after the first session.
 
-The script does not read your saved login from the macOS keychain. That would mean pulling stored credentials, and it would break the isolation the test depends on. `claude setup-token` has no option to write the token anywhere, so the token is pasted by hand. A dedicated, low-limit `ANTHROPIC_API_KEY` also works. If both are exported, only the token is passed, because Claude Code would otherwise prefer the API key.
+The script does not read your saved login from the macOS keychain. That would mean pulling stored credentials, and it would break the isolation the test depends on. It keeps its own saved token instead. A dedicated, low-limit `ANTHROPIC_API_KEY` also works. If both are exported, only the token is passed, because Claude Code would otherwise prefer the API key.
 
 **Models.** The model is restricted to `claude-haiku-5-5` (the default) or `claude-sonnet-5-5`, chosen with `CLAUDE_CHECK_MODEL`. allowctl itself never calls an API; only this one-time test does.
 

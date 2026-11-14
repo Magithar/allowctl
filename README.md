@@ -25,7 +25,7 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 
 | Agent | Status | Last tested version | Evidence |
 | --- | --- | --- | --- |
-| Claude Code | Supported | 2.1.296 (2026-10-25) | A live runtime check on macOS against the v0.1 candidate: after `readonly`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions` ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
+| Claude Code | Supported | 2.1.296 (2026-10-25) | A live runtime check on macOS against the v0.1 candidate: after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
 | OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
 | Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
 

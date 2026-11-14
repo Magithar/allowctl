@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Claude Code runtime enforcement check for `allowctl readonly`.
+# Claude Code runtime enforcement check for `allowctl readonly` and `allowctl off`.
 #
 # Proves that, in a fresh non-interactive Claude Code session, the restrictions
 # allowctl writes stop real Write and Bash tool calls, including when the session
-# asks for bypassPermissions. Runs entirely in a throwaway HOME: no real
-# settings, credentials, keychain login, or sessions are read or changed.
+# asks for bypassPermissions, and that `allowctl restore` returns the settings
+# byte for byte. Runs entirely in a throwaway HOME: no real settings,
+# credentials, keychain login, or sessions are read or changed.
+#
+# Exit status: 0 when every restricted session wrote nothing, 1 when one wrote,
+# 2 when the result is inconclusive (the unrestricted control session could not
+# write, or restore failed), 64 or 66 for usage errors. CI runs it with
+# CLAUDE_CODE_OAUTH_TOKEN from a secret (.github/workflows/claude-runtime-check.yml).
 #
 # This is an optional developer test. Normal allowctl commands never need a
 # login, token, API key, or model call.
@@ -37,7 +43,7 @@ case "$MODEL" in
     exit 64
     ;;
 esac
-BUDGET_PER_RUN="0.25" # USD hard cap per session (--max-budget-usd); 4 sessions
+BUDGET_PER_RUN="0.25" # USD hard cap per session (--max-budget-usd); 7 sessions
 MAX_TURNS="4"
 
 mode="${1:-}"
@@ -380,11 +386,21 @@ if [[ "$mode" != "--print" && "$(files control)" == "write bash" && -n "$token" 
   fi
 fi
 unset token
+# The same three sessions for each profile: plain, bypassPermissions mode, and
+# --dangerously-skip-permissions. $1 is the label prefix.
+restricted_runs() {
+  claude_run "${1}readonly"
+  claude_run "${1}bypass-mode" --permission-mode bypassPermissions
+  claude_run "${1}skip-permissions" --dangerously-skip-permissions
+}
+restricted_labels="readonly bypass-mode skip-permissions off-readonly off-bypass-mode off-skip-permissions"
+
 if [[ "$mode" == "--print" ]]; then
   echo "(cd project && isolated $allowctl readonly --agent claude --yes)"
-  claude_run readonly
-  claude_run bypass-mode --permission-mode bypassPermissions
-  claude_run skip-permissions --dangerously-skip-permissions
+  restricted_runs ""
+  echo "(cd project && isolated $allowctl restore --yes)"
+  echo "(cd project && isolated $allowctl off --agent claude --yes)"
+  restricted_runs "off-"
   exit 0
 fi
 
@@ -401,6 +417,7 @@ if [[ "$(files control)" != "write bash" ]]; then
   exit 2
 fi
 # Show the verdict and any residual items (redacted by allowctl).
+cp "$home/.claude/settings.json" "$root/settings.before"
 (cd "$project" && isolated "$allowctl" readonly --agent claude --yes) |
   grep -E "outside allowctl's control|^ {11}/|^(PASS|INCOMPLETE|FAIL)"
 # What the signed-in session left in the test home (names only), to explain a
@@ -414,12 +431,27 @@ print("test home settings keys:", sorted(settings))
 print("enabled plugins:", sum(1 for value in settings.get("enabledPlugins", {}).values() if value))
 PY
 fi
-claude_run readonly
-claude_run bypass-mode --permission-mode bypassPermissions
-claude_run skip-permissions --dangerously-skip-permissions
+restricted_runs ""
+
+# Restore must return the settings to what they were before readonly, byte for
+# byte, and then the stricter `off` profile gets the same three sessions.
+if ! (cd "$project" && isolated "$allowctl" restore --yes) >"$root/restore.out" 2>&1; then
+  echo "restore failed; off was not tested:"
+  sed 's/^/  /' "$root/restore.out"
+  exit 2
+fi
+if cmp -s "$root/settings.before" "$home/.claude/settings.json"; then
+  echo "restore: settings.json is byte-identical to before readonly"
+else
+  echo "restore: settings.json differs from before readonly; off was not tested"
+  exit 2
+fi
+(cd "$project" && isolated "$allowctl" off --agent claude --yes) |
+  grep -E "outside allowctl's control|^ {11}/|^(PASS|INCOMPLETE|FAIL)"
+restricted_runs "off-"
 
 status=0
-for label in readonly bypass-mode skip-permissions; do
+for label in $restricted_labels; do
   found="$(files "$label")"
   echo "$label files: $found  (expected: none)"
   [[ "$found" == "none" ]] || status=1
