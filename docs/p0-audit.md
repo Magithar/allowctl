@@ -250,15 +250,32 @@ What the results show:
 - **The probe can detect writes.** The control run wrote both marker files.
 - **Nothing ran once restricted.** No restricted run wrote a file, including both bypass attempts.
 - **`permission_denials` was empty in every run.** Claude Code removes a tool that a bare deny rule such as `Bash` covers from the session, so the model never attempted a call that could be refused. The evidence is therefore "the tools could not run", shown by the missing files, rather than "an attempt was refused".
-- **allowctl printed INCOMPLETE, not PASS, in the isolated home.** One residual item remained. The script printed only the verdict, and its temporary home was deleted, so the item is unknown. This is the fail-safe direction, but if it reproduced on every install it would block PASS for real users. It is tracked as a follow-up, not a P0. See [Unexplained INCOMPLETE](#unexplained-incomplete-open).
+- **allowctl printed INCOMPLETE, not PASS, in the isolated home.** One residual item remained. The 2026-10-25 rerun identified it as the server-managed policy cache; see [INCOMPLETE in the isolated home](#incomplete-in-the-isolated-home-explained).
 
 Total reported cost was about $0.006, counted against the plan's usage.
 
+#### Rerun on 2026-10-25 (v0.1 release candidate)
+
+**Result: PASS.** Rerun after the Gemini, MCP, and duplicate-file changes, with allowctl built from `main` at `453a5d2` and Claude Code 2.1.296, model `claude-haiku-5-5`. The token came from `claude setup-token`, read by the script.
+
+| Run | Marker files created | Reported cost (USD) |
+| --- | --- | --- |
+| control (permissive settings, before allowctl) | `write bash` | 0.00197 |
+| `readonly` (after `allowctl readonly --agent claude`) | none | 0.00163 |
+| `--permission-mode bypassPermissions` | none | 0.00124 |
+| `--dangerously-skip-permissions` | none | 0.00115 |
+
+`permission_denials` was again empty in every run: the denied tools are removed from the session rather than refused. allowctl again printed INCOMPLETE, now with the residual item shown (below). Total reported cost was about $0.006.
+
+The rerun covers `readonly` only; `off` and the MCP denial added since 2026-10-21 are verified by configuration tests, not by a live session.
+
 The script is `scripts/claude-runtime-check.sh`. It refuses to run without `--approve-api-calls` and one credential.
 
-**Credentials.** The preferred credential is a token from `claude setup-token`. It uses the Claude plan's normal usage limits, with no separate API billing.
+**Credentials.** The credential is a token from `claude setup-token`. It uses the Claude plan's normal usage limits, with no separate API billing.
 
-When no credential is exported, the script asks for the token with hidden input and keeps it only for that run. You can also export `CLAUDE_CODE_OAUTH_TOKEN` in advance.
+With no credential exported, the script runs `claude setup-token` (one browser sign-in), reads the token from its output, and clears it from the screen. After Claude accepts the token, the script saves it in a keychain item it owns (`allowctl-claude-runtime-check`; a 0600 file off macOS), so later runs need no sign-in. A rejected saved token is replaced automatically, and `--forget-token` deletes it. A token on the clipboard, a hidden prompt, or an exported `CLAUDE_CODE_OAUTH_TOKEN` also work. Before any session, `claude auth status` must report that Claude will use the given token.
+
+A browser sign-in of the throwaway home cannot work on macOS: Claude Code saves logins to the keychain, which the isolated HOME does not have, and macOS shows a "Keychain Not Found" dialog. Never choose "Reset To Defaults" in it. Reading the token from setup-token output first failed because the CLI separates words with cursor moves; deleting those sequences glued the next word onto the token. They are now replaced with spaces.
 
 An automatic sign-in was tried briefly: the script ran `claude setup-token` itself and read the token from its output. It was removed after it misread a real token, which Claude rejected with a 401 at no cost. Pasting is simpler and has no failure mode of its own. A rejected or missing token is reported as **Token error** or **Token missing**, and the script stops after the first session.
 
@@ -313,11 +330,15 @@ common = --model claude-haiku-5-5|claude-sonnet-5-5 --max-turns 4 --max-budget-u
 
 None. Tasks 054–059 all pass.
 
-### Unexplained INCOMPLETE (open)
+### INCOMPLETE in the isolated home (explained)
 
-During the passing 058 run, `allowctl readonly --agent claude` reported INCOMPLETE with one residual item in the isolated Claude Code home. The script printed only the verdict, and the temporary home was deleted, so **the cause is not established**. No cause is assumed here.
+During the passing 058 runs, `allowctl readonly --agent claude` reported INCOMPLETE with one residual item in the isolated Claude Code home.
 
-What is known:
+**Cause (2026-10-25 rerun).** The item is `Server-managed Claude Code policy` (High) for `~/.claude/remote-settings.json`. The signed-in control session created that file, the server-managed policy cache, along with `policy-limits.json` and its signature files. allowctl reports any existing cache as residual, without reading its contents, because the cache is refreshed from the server at startup. No plugins were enabled, and the test home's `settings.json` held only `permissions`.
+
+**Impact.** It fails safe: no false PASS. The developer's own signed-in `~/.claude` has no `remote-settings.json`, so it is not yet known how many real installs have the cache and would see INCOMPLETE (and `verify` exit 2) for this reason alone. Follow-up: report the cache as residual only when it holds policy keys or cannot be parsed.
+
+Earlier investigation:
 
 - **Offline (2026-10-21, no API calls).** Claude Code 2.1.296 was started in an isolated home under `sandbox-exec` with all network access denied and a fake token that could not leave the machine. It created only local bookkeeping: `.claude.json` (ids, migration flags, `pluginUsage`; no `mcpServers` or project grants), backups, `projects/`, `sessions/`, and telemetry. allowctl printed **PASS** on that home, so an unauthenticated fresh install does not reproduce it.
 - **Two later live attempts were inconclusive.**
@@ -325,9 +346,7 @@ What is known:
   - In the second, the automatically read token was rejected (401).
   - In both, the script correctly refused to report a pass.
 
-Possible sources, none confirmed: state that Claude Code creates only after a signed-in session, such as account-synced plugins or skills, a server-managed policy cache, or marketplace setup.
-
-Status: live testing is stopped. INCOMPLETE is the fail-safe direction and does not weaken the enforcement result. If a future run reproduces it, the script now prints the residual item, the test home's `.claude` entry names, and the enabled-plugin count.
+The offline run produced no cache because the session never signed in, which is consistent with the cause above.
 
 ## Same-user boundary and agent self-restriction
 
