@@ -36,6 +36,7 @@ Important JSON fields:
 | `agents[].findings[]` | Higher-level risk findings. |
 | `agents[].coverage` | `discovery`, `enforcement`, and `unknown_access`. |
 | `agents[].warnings[]` | Conditions that limit the scan's conclusions. |
+| `unsupported_agents[]` | Other agents found by their config location (`id`, `name`, `evidence`). Their permissions were not read or checked. Empty when `--agent` is given. |
 
 Permission rules include `effect` (`allow`, `deny`, `ask`), `pool`, `tool`, `scope`,
 `source_path`, `controllable`, `effective`, `shadowed_by`, and `risk`. The exact rule
@@ -138,6 +139,7 @@ permissions are not reported as violations.
 | `checks[]` | Individual check descriptions, status, and detail. |
 | `violations[]` | Remaining access, with `controllable` and `severity`. |
 | `coverage[]` | Per-agent discovery/enforcement state and unknown-access count. |
+| `unsupported_agents[]` | Agents allowctl found but does not support. `passed` says nothing about them. |
 
 Exit code `2` means verification is not clean. Distinguish `control_failures` from
 `residual`; they call for different explanations.

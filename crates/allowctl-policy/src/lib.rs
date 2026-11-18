@@ -97,7 +97,12 @@ pub fn scan(ctx: &DiscoveryContext, agent: Option<AgentId>) -> Result<ScanReport
         scans.push(adapter.scan(ctx)?);
     }
     scans.sort_by_key(|scan| scan.agent);
-    Ok(ScanReport::new(ctx.cwd.clone(), scans))
+    let mut report = ScanReport::new(ctx.cwd.clone(), scans);
+    // A scan of one named agent says nothing about other agents.
+    if agent.is_none() {
+        report.unsupported_agents = allowctl_core::others::detect_unsupported_agents(&ctx.home);
+    }
+    Ok(report)
 }
 
 pub fn build_plan(

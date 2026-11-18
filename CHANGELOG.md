@@ -15,6 +15,7 @@ First public developer preview. Claude Code and OpenAI Codex are supported; Gemi
 - `verify`: re-checks the applied policy and reports `INCOMPLETE` or `FAIL`, never `PASS`, when access outside allowctl's control remains.
 - `restore`: returns configuration to a snapshot and refuses to overwrite unrelated edits unless `--force` is given.
 - `mcp`: MCP server inventory with enabled, disabled, and blocked status.
+- Detection of unsupported agents (Cursor, GitHub Copilot CLI, Grok Build, Windsurf, opencode, and others) by their configuration location. `scan`, `status`, and `verify` name them and state that their permissions were not checked; JSON output lists them under `unsupported_agents`. Their files are never read or modified.
 - `completions` for bash, zsh, fish, PowerShell, and Elvish.
 - npm package `allowctl` with prebuilt binaries for macOS, Linux, and Windows on x64 and arm64. Linux binaries are statically linked.
 - Agent Skill in `skills/allowctl/` for read-only-by-default permission audits.
