@@ -66,6 +66,8 @@ Report in this order:
 3. MCP servers that are still enabled or blocked.
 4. Residual transfer: permissions `allowctl` can see but cannot edit.
 5. Unknown or incomplete coverage, including managed policy and runtime-only state.
+6. Unsupported agents from `unsupported_agents[]` (for example Cursor or Copilot CLI):
+   name them and say their permissions were not checked.
 
 Do not dump raw configuration or complete JSON unless the user asked for it. Do not
 reproduce secrets, tokens, environment values, or command text beyond the minimum
@@ -131,6 +133,7 @@ Report:
 - Which checks passed and which failed.
 - Remaining residual access.
 - Whether the result is **verified**, **partially verified**, or **incomplete**.
+- Any `unsupported_agents[]`. A verified result covers only the supported agents.
 
 If a controllable check fails, do not describe the operation as successful. Offer the
 restore command, but do not run it without a new explicit request.
