@@ -53,7 +53,7 @@ The npm package selects a prebuilt binary for macOS, Linux, or Windows on x64 or
 
 Or download an archive for your platform from [GitHub Releases](https://github.com/Magithar/allowctl/releases) and check it against `SHA256SUMS`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
 
-On macOS, the binaries are not yet signed with an Apple Developer ID. An archive downloaded in a browser is quarantined, and Gatekeeper refuses to run the binary ("cannot be opened because the developer cannot be verified"). Installs with npm, `curl`, or `gh release download` are not affected. If you downloaded in a browser, check the archive against `SHA256SUMS` first, then remove the quarantine flag from the extracted binary:
+On macOS, the binaries are not yet signed with an Apple Developer ID. An archive downloaded in a browser is quarantined, and Gatekeeper refuses to run the binary, saying Apple cannot verify it. Installs with npm, `curl`, or `gh release download` do not set the quarantine flag and are not affected. If you downloaded in a browser, check the archive against `SHA256SUMS` first, then remove the quarantine flag from the extracted binary:
 
 ```sh
 xattr -d com.apple.quarantine ./allowctl
