@@ -513,7 +513,7 @@ pub fn print_restore_human(outcome: &RestoreOutcome) {
     );
     if let Some(earlier) = &outcome.remaining {
         println!(
-            "An earlier change ({}) has not been undone. Run allowctl restore again to undo it.",
+            "An earlier change ({}) has not been undone. Run allowctl undo again to undo it.",
             earlier.profile
         );
     }

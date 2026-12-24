@@ -122,6 +122,14 @@ pub fn run(
         println!(
             "\nStart a new chat in your agent and say:\n  Use allowctl to make you read-only."
         );
+        // OpenCode offers "Allow always" first, which stops it asking again.
+        if results.iter().any(|(agent, outcome)| {
+            *agent == AgentId::OpenCode && !matches!(outcome, Outcome::NotConnected(_))
+        }) {
+            println!(
+                "\nWhen OpenCode asks for permission, choose \"Allow once\". In the app, it is under the\nsmall arrow next to \"Allow always\". After \"Allow always\", it won't ask you again."
+            );
+        }
     }
     Ok(failed == 0)
 }
