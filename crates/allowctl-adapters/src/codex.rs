@@ -519,7 +519,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
         }
 
         if let Some(hooks) = table.get("hooks") {
-            let count = count_toml_values(hooks);
+            let count = count_hooks(hooks);
             if count > 0 {
                 hook_count += count;
             }
@@ -1240,6 +1240,21 @@ fn mark_codex_overrides(permissions: &mut [PermissionRule]) {
             rule.shadowed_by = Some(winner_id.clone());
         }
     }
+}
+
+/// How many hooks are set up. Anything there that doesn't look like a hook still
+/// counts as one, so that it is never passed over.
+fn count_hooks(value: &Value) -> usize {
+    fn handlers(value: &Value) -> usize {
+        match value {
+            Value::Table(table) if table.contains_key("command") => 1,
+            Value::Table(table) if table.get("type").is_some_and(Value::is_str) => 1,
+            Value::Table(table) => table.values().map(handlers).sum(),
+            Value::Array(items) => items.iter().map(handlers).sum(),
+            _ => 0,
+        }
+    }
+    handlers(value).max(count_toml_values(value).min(1))
 }
 
 fn count_toml_values(value: &Value) -> usize {

@@ -780,13 +780,27 @@ fn settings_shape_problem(value: &Value) -> Option<String> {
     None
 }
 
+/// How many hooks are set up. Anything there that doesn't look like a hook still
+/// counts as one, so that it is never passed over.
 fn count_hooks(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => items.iter().map(count_hooks).sum(),
-        Value::Object(object) => object.values().map(count_hooks).sum(),
-        Value::String(_) => 1,
-        _ => 0,
+    fn handlers(value: &Value) -> usize {
+        match value {
+            Value::Object(object) if object.contains_key("command") => 1,
+            Value::Object(object) if object.get("type").is_some_and(Value::is_string) => 1,
+            Value::Object(object) => object.values().map(handlers).sum(),
+            Value::Array(items) => items.iter().map(handlers).sum(),
+            _ => 0,
+        }
     }
+    fn says_something(value: &Value) -> bool {
+        match value {
+            Value::Object(object) => object.values().any(says_something),
+            Value::Array(items) => items.iter().any(says_something),
+            Value::String(_) => true,
+            _ => false,
+        }
+    }
+    handlers(value).max(usize::from(says_something(value)))
 }
 
 #[allow(clippy::too_many_arguments)]

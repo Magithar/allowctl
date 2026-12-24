@@ -4,10 +4,6 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-### Added
-
-- `status --line`: one line saying what agents can do without asking, for a status bar or a dashboard such as modBOARD. It names no paths, rules, or servers, and does not save the scan, so running it often leaves `diff` alone. `--names` adds the names of the connected MCP servers, for a screen only you see. `--card` adds a second line, of JSON, that a dashboard can draw: each problem with its fix, and per agent which commands, websites, and tools it may use.
-
 ## [0.1.0] - Unreleased
 
 First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are supported; Gemini CLI is a preview. See the compatibility matrix in the README for tested versions.
@@ -18,6 +14,7 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - `off`, `readonly`, and `revoke --grant`: dry-run plans, owner-only snapshots, atomic edits, and conflict detection before any write.
 - `verify`: re-checks the applied policy and reports `INCOMPLETE` or `FAIL`, never `PASS`, when access outside allowctl's control remains.
 - `restore` (alias `undo`): returns configuration to a snapshot and refuses to overwrite unrelated edits unless `--force` is given. Without `--snapshot` it undoes the latest change, and repeating it undoes earlier ones.
+- `status --line`: one line saying what agents can do without asking, for a status bar or a dashboard such as modBOARD. It names no paths, rules, or servers, and does not save the scan, so running it often leaves `diff` alone. `--names` adds the names of the connected MCP servers, for a screen only you see. `--card` adds a second line, of JSON, that a dashboard can draw: each problem with its fix, and per agent which commands, websites, and tools it may use.
 - `mcp`: MCP server inventory with enabled, disabled, and blocked status.
 - Detection of unsupported agents (Cursor, GitHub Copilot CLI, Grok Build, Windsurf, and others) by their configuration location. `scan`, `status`, and `verify` name them and state that their permissions were not checked; JSON output lists them under `unsupported_agents`. Their files are never read or modified.
 - `allowctl` on its own shows what your agents can do and offers to make them read-only.

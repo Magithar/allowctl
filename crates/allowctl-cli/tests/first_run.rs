@@ -343,6 +343,52 @@ fn status_card_says_when_hooks_run() {
 }
 
 #[test]
+fn hooks_are_counted_one_by_one_and_never_missed() {
+    let home = Home::new().with_codex("");
+    let details = |home: &Home| {
+        let out = home.run(&["scan", "--details"]);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for (hooks, count) in [
+        (
+            r#"{"Stop":[{"matcher":"*","hooks":[{"type":"command","command":"a"}]}]}"#,
+            1,
+        ),
+        (
+            r#"{"Stop":[{"hooks":[{"type":"command","command":"a"},{"type":"prompt","prompt":"b"}]}],"Start":[{"hooks":[{"command":"c"}]}]}"#,
+            3,
+        ),
+        // Not a shape allowctl knows, but something is there.
+        (r#"{"Stop":["a"]}"#, 1),
+    ] {
+        fs::write(
+            home.root.join(".claude/settings.json"),
+            format!("{{\"hooks\":{hooks}}}"),
+        )
+        .unwrap();
+        let text = details(&home);
+        assert!(
+            text.contains(&format!("{count} configured hook command(s)")),
+            "{hooks}: {text}"
+        );
+    }
+    fs::write(
+        home.root.join(".claude/settings.json"),
+        r#"{"hooks":{"Stop":[]}}"#,
+    )
+    .unwrap();
+    assert!(!details(&home).contains("configured hook command"));
+
+    let toml = "[[hooks.Stop]]\nmatcher = \"*\"\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"a\"\n";
+    fs::write(home.codex(), toml).unwrap();
+    let text = details(&home);
+    assert!(
+        text.contains("1 configured Codex hook command(s)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn status_card_names_the_access_and_a_fix_that_fits() {
     let home = Home::new();
     let settings = |text: &str| fs::write(home.root.join(".claude/settings.json"), text).unwrap();
