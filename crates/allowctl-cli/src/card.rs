@@ -192,6 +192,8 @@ fn is_gone(rule: &PermissionRule) -> bool {
         && !["/Volumes", "/mnt", "/media", "/run/media"]
             .iter()
             .any(|disk| path.starts_with(disk))
+        // On Windows, a drive or a network share that isn't there now.
+        && path.ancestors().last().is_some_and(Path::exists)
         && matches!(path.try_exists(), Ok(false))
 }
 

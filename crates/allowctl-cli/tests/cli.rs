@@ -8,6 +8,11 @@ use std::os::unix::fs::PermissionsExt;
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// A path as it is written inside quotes in JSON and TOML.
+fn escaped(path: &Path) -> String {
+    path.display().to_string().replace('\\', "\\\\")
+}
+
 struct Fixture {
     _temp: TempDir,
     home: PathBuf,
@@ -78,6 +83,7 @@ impl Fixture {
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("CLAUDE_CONFIG_DIR", self.home.join(".claude"))
             .env("CODEX_HOME", self.home.join(".codex"))
             .env("CLAUDE_JSON_PATH", self.home.join(".claude.json"))
@@ -151,7 +157,7 @@ trust_level = "trusted"
 command = "demo-server"
 env = {{ TOKEN = "super-secret-value" }}
 "#,
-        project.display()
+        escaped(project)
     )
 }
 
@@ -656,7 +662,7 @@ sandbox_mode = "workspace-write"
 [projects."{}"]
 trust_level = "untrusted"
 "#,
-        fixture.project.display()
+        escaped(&fixture.project)
     ));
     let project_before = fs::read(&project_config).unwrap();
 
@@ -810,8 +816,8 @@ trust_level = "trusted"
 [projects."{}"]
 trust_level = "trusted"
 "#,
-            fixture.project.display(),
-            child.display()
+            escaped(&fixture.project),
+            escaped(&child)
         ),
     )
     .unwrap();
@@ -996,7 +1002,7 @@ fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
     fs::write(&child_config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
     fixture.write_codex(&format!(
         "approval_policy = \"on-request\"\nsandbox_mode = \"read-only\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        fixture.project.display()
+        escaped(&fixture.project)
     ));
 
     let scan = serde_json::from_slice::<Value>(
@@ -1031,7 +1037,7 @@ fn codex_approval_requests_go_back_to_the_user() {
     fs::write(&project_config, "approvals_reviewer = \"auto_review\"\n").unwrap();
     let original = format!(
         "approvals_reviewer = \"guardian_subagent\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        fixture.project.display()
+        escaped(&fixture.project)
     );
     fixture.write_codex(&original);
 
@@ -1070,7 +1076,7 @@ fn codex_other_trusted_projects_that_loosen_settings_block_pass() {
     let config = other.join(".codex/config.toml");
     fixture.write_codex(&format!(
         "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        other.display()
+        escaped(&other)
     ));
 
     // Settings that loosen nothing are not worth a warning.
@@ -1132,7 +1138,7 @@ fn codex_worktrees_of_a_trusted_project_are_checked() {
     fs::write(&config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
     fixture.write_codex(&format!(
         "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        main.display()
+        escaped(main)
     ));
 
     // Restricted from the main checkout, the worktree is named.
@@ -1166,7 +1172,7 @@ fn codex_trust_on_a_subdirectory_of_a_git_root_does_not_load_its_layer() {
     .unwrap();
     fixture.write_codex(&format!(
         "sandbox_mode = \"read-only\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        child.display()
+        escaped(&child)
     ));
     let scan = serde_json::from_slice::<Value>(
         &fixture.run_in(&child, &["scan", "--all", "--json"]).stdout,
@@ -1748,7 +1754,7 @@ fn gemini_project_settings_require_folder_trust() {
         fixture.gemini_trusted_folders(),
         format!(
             "// Gemini allows comments here\n{{\"{}\": \"TRUST_FOLDER\"}}",
-            fixture.project.display()
+            escaped(&fixture.project)
         ),
     )
     .unwrap();

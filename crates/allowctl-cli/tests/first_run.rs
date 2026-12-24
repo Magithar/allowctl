@@ -1,7 +1,7 @@
 //! What someone sees before they have read any documentation.
-#![cfg(unix)]
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -19,7 +19,13 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        // macOS names its temporary folder through a symbolic link. Windows would
+        // answer with a `\\?\` path, which nobody writes in a settings file.
+        let root = if cfg!(windows) {
+            temp.path().to_path_buf()
+        } else {
+            temp.path().canonicalize().unwrap()
+        };
         for dir in [".claude", "project", "bin"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -37,6 +43,7 @@ impl Home {
         self.root.join(".codex/config.toml")
     }
 
+    #[cfg(unix)]
     /// A stand-in `claude` that edits `.claude.json` like the real one.
     fn with_claude_cli(self) -> Self {
         let path = self.root.join("bin/claude");
@@ -57,6 +64,7 @@ esac
             .args(args)
             .env_clear()
             .env("HOME", &self.root)
+            .env("USERPROFILE", &self.root)
             .env("PATH", format!("{}/bin:/bin:/usr/bin", self.root.display()))
             .current_dir(self.root.join("project"))
             .output()
@@ -212,7 +220,7 @@ fn status_card_gives_each_problem_a_fix() {
     let real = home.root.join("project");
     let home = home.with_codex(&format!(
         "[mcp_servers.docs]\ncommand = \"x\"\n[projects.\"{0}\"]\ntrust_level = \"trusted\"\n[projects.\"{0}/gone\"]\ntrust_level = \"trusted\"\n[projects.\"/Volumes/unplugged/x\"]\ntrust_level = \"trusted\"\n",
-        real.display()
+        real.display().to_string().replace('\\', "\\\\")
     ));
     let rules = r#"{"permissions":{"allow":["Bash(ls:*)","Bash(find /secret/place:*)","Bash(nohup x)","WebFetch(domain:*)"]}}"#;
     fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
@@ -534,6 +542,8 @@ fn allowctl_alone_never_offers_to_loosen_off() {
     assert!(!text.contains("allowctl readonly"), "{text}");
 }
 
+// The stand-in `claude` is a shell script.
+#[cfg(unix)]
 #[test]
 fn setup_connects_both_agents_once_and_keeps_other_settings() {
     let config = "# mine\nmodel = \"x\"\n\n[mcp_servers.docs]\ncommand = \"d\"\n";
@@ -563,6 +573,8 @@ fn setup_connects_both_agents_once_and_keeps_other_settings() {
     assert!(!now.contains("/old"), "{now}");
 }
 
+// The stand-in `claude` is a shell script.
+#[cfg(unix)]
 #[test]
 fn setup_refuses_while_restricted_so_restore_still_works() {
     let config = "model = \"x\"\n";
@@ -577,6 +589,8 @@ fn setup_refuses_while_restricted_so_restore_still_works() {
     assert_eq!(fs::read_to_string(home.codex()).unwrap(), config);
 }
 
+// The stand-in `claude` is a shell script.
+#[cfg(unix)]
 #[test]
 fn setup_keeps_the_old_entry_when_the_new_one_cannot_be_added() {
     let home = Home::new();
@@ -614,6 +628,7 @@ fn servers_in_a_custom_claude_folder_are_found() {
     let output = Command::new(env!("CARGO_BIN_EXE_allowctl"))
         .env_clear()
         .env("HOME", &home.root)
+        .env("USERPROFILE", &home.root)
         .env("CLAUDE_CONFIG_DIR", &custom)
         .current_dir(home.root.join("project"))
         .output()

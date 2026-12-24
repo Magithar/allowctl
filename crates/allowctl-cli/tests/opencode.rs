@@ -43,6 +43,7 @@ impl Fixture {
             .args(args)
             .current_dir(self.project())
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
             .env("CLAUDE_JSON_PATH", home.join(".claude.json"))
             .env("CODEX_HOME", home.join(".codex"))

@@ -35,6 +35,7 @@ impl Home {
             .args(args)
             .env_clear()
             .env("HOME", &self.root)
+            .env("USERPROFILE", &self.root)
             .current_dir(self.root.join("project"));
         command
     }
