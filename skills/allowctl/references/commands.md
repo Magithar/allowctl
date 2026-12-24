@@ -52,6 +52,14 @@ Compact risk view across agents: counts by severity and highest-risk grants. Thi
 the fastest read-only answer to "how exposed is this machine?" The table leaves out the
 source and coverage detail of `scan`; with `--json` it prints the same report as `scan`.
 
+### `allowctl status --line`
+
+One line of at most 60 characters for a status bar or dashboard, for example
+`Claude: some shell, web, 2 MCP · Codex: 4 MCP`. The most serious agent and
+ability come first; `+2` means two more did not fit, and `5 unchecked` counts
+unsupported agents when there is room. It leaves out plugins, trusted Codex projects, and most read
+access, and does not save the scan. For an audit, use `scan`.
+
 ### `allowctl mcp [--agent <id>] [--json]`
 
 Inventories MCP servers as `enabled`, `disabled`, or `blocked`.

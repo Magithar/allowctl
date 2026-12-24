@@ -87,6 +87,173 @@ pub fn print_scan(report: &ScanReport) {
     }
 }
 
+/// The longest `line`: modBOARD, for one, cuts a block's text here.
+const LINE_WIDTH: usize = 60;
+
+/// Every word `line` uses for an ability, most serious first.
+const WORDS: [&str; 14] = [
+    "unreadable",
+    "anything",
+    "no sandbox",
+    "no prompts",
+    "auto mode",
+    "any shell",
+    "some shell",
+    "secrets",
+    "edits",
+    "web",
+    "some sites",
+    "agents",
+    "MCP tools",
+    "other",
+];
+
+/// What agents can do here without asking, on one line. It names no paths, rules,
+/// or servers, so it can sit on a shared screen. What does not fit is counted.
+pub fn line(report: &ScanReport) -> String {
+    let mut agents: Vec<(&str, Vec<String>)> = report
+        .installed_agents()
+        .map(|scan| (short_name(scan.agent), words(scan)))
+        .filter(|(_, words)| !words.is_empty())
+        .collect();
+    // The least serious agent is the first to be left out.
+    agents.sort_by_key(|(_, words)| {
+        let place = WORDS.iter().position(|word| *word == words[0]);
+        place.unwrap_or(WORDS.len())
+    });
+
+    let mut unchecked = match report.unsupported_agents.len() {
+        0 => None,
+        count => Some(format!("{count} unchecked")),
+    };
+    if agents.is_empty() {
+        let text = if report.installed_agents().next().is_some() {
+            "nothing pre-approved"
+        } else {
+            "no supported agents found"
+        };
+        return [Some(text.to_string()), unchecked]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
+
+    let mut shown: Vec<usize> = agents.iter().map(|(_, words)| words.len()).collect();
+    loop {
+        let mut parts: Vec<String> = agents
+            .iter()
+            .zip(&shown)
+            .map(|((name, words), &count)| {
+                let more = match words.len() - count {
+                    0 => String::new(),
+                    hidden => format!(" +{hidden}"),
+                };
+                format!("{name}: {}{more}", words[..count].join(", "))
+            })
+            .collect();
+        match agents.len() - shown.len() {
+            0 => {}
+            1 => parts.push("+1 agent".to_string()),
+            hidden => parts.push(format!("+{hidden} agents")),
+        }
+        parts.extend(unchecked.clone());
+        let text = parts.join(" · ");
+        if text.chars().count() <= LINE_WIDTH {
+            return text;
+        }
+        // Agents allowctl did read matter more than how many it did not.
+        if unchecked.take().is_some() {
+            continue;
+        }
+        if let Some(count) = shown.iter_mut().max().filter(|count| **count > 1) {
+            *count -= 1;
+        } else if shown.len() > 1 {
+            shown.pop();
+        } else {
+            return text;
+        }
+    }
+}
+
+fn short_name(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::ClaudeCode => "Claude",
+        AgentId::Codex => "Codex",
+        AgentId::GeminiCli => "Gemini",
+        AgentId::OpenCode => "OpenCode",
+    }
+}
+
+/// `WORDS` for one agent, then how many MCP servers it has connected.
+fn words(scan: &AgentScan) -> Vec<String> {
+    let mut found: Vec<&str> = Vec::new();
+    if scan.warnings.iter().any(|w| unreadable_path(w).is_some()) {
+        found.push("unreadable");
+    }
+    match mode_ability(scan) {
+        Some((_, RiskLevel::Critical)) => found.push("anything"),
+        Some(("Change files", _)) => found.push("edits"),
+        Some((text, _)) if text.contains("auto mode") => found.push("auto mode"),
+        Some(_) => found.push("other"),
+        None => {}
+    }
+    found.extend(
+        scan.grants()
+            .filter(|rule| rule.effect == Effect::Allow)
+            .filter_map(word),
+    );
+    let mut words: Vec<String> = WORDS
+        .iter()
+        .filter(|word| found.contains(word))
+        // A narrower word adds nothing next to the broad one.
+        .filter(|word| match **word {
+            "some shell" => !found.contains(&"any shell"),
+            "some sites" => !found.contains(&"web"),
+            _ => true,
+        })
+        .map(|word| word.to_string())
+        .collect();
+    let servers = scan.grants().filter(|r| r.pool == "mcp_server").count();
+    if servers > 0 {
+        words.push(format!("{servers} MCP"));
+    }
+    words
+}
+
+fn word(rule: &PermissionRule) -> Option<&'static str> {
+    let target = inner(&rule.display).filter(|text| !matches!(*text, "" | "*" | "**" | "domain:*"));
+    let high = is_high(rule.risk.level);
+    match (rule.pool.as_str(), target) {
+        // Servers are counted instead. Trust is mostly about other projects, and
+        // Gemini's `core` tools still ask.
+        ("mcp_server" | "plugin" | "trust_level" | "core", _) => return None,
+        ("approval_policy", Some("never" | "on-failure")) => return Some("no prompts"),
+        ("sandbox_mode", Some("danger-full-access")) => return Some("no sandbox"),
+        ("sandbox_mode", Some("workspace-write")) | ("writable_root", _) => return Some("edits"),
+        ("network_access", _) => return Some("web"),
+        ("approval_policy" | "sandbox_mode" | "approvals_reviewer" | "profile_override", _) => {
+            return high.then_some("other")
+        }
+        _ => {}
+    }
+    if rule.tool == "*" {
+        return Some("anything");
+    }
+    if is_shell(rule) {
+        return Some(target.map_or("any shell", |_| "some shell"));
+    }
+    match rule.risk.category {
+        RiskCategory::FileWrite => Some("edits"),
+        RiskCategory::CredentialAccess => Some("secrets"),
+        RiskCategory::NetworkEgress => Some(target.map_or("web", |_| "some sites")),
+        RiskCategory::AgentDelegation => Some("agents"),
+        RiskCategory::McpServer => Some("MCP tools"),
+        // Reading files is what every agent does.
+        _ => high.then_some("other"),
+    }
+}
+
 pub fn has_unreadable_settings(report: &ScanReport) -> bool {
     report
         .installed_agents()
