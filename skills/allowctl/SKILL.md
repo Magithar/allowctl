@@ -35,8 +35,10 @@ If it is missing, offer the install options and stop:
 
 ```sh
 npm install --global allowctl   # once published to npm
+# or, with Rust 1.85 or newer
+cargo install --locked --git https://github.com/Magithar/allowctl allowctl
 # or, inside this repository
-cargo install --path crates/allowctl-cli
+cargo install --locked --path crates/allowctl-cli
 ```
 
 Do not install merely to inspect a repository that does not use `allowctl`.
@@ -55,8 +57,8 @@ allowctl mcp --json
 - `scan` is the evidence: permissions, source scope, effective/shadowed state,
   coverage, and unknown access.
 - `mcp` is the MCP inventory: `enabled`, `disabled`, or `blocked`, plus the reason.
-- Add `--agent claude`, `--agent codex`, `--agent opencode`, or `--agent gemini` when the user named one
-  agent. Do not scan every agent just because `--all` is available.
+- Add `--agent claude`, `--agent codex`, `--agent opencode`, or `--agent gemini` to `scan`
+  or `mcp` when the user named one agent. Do not scan every agent just because `--all` is available.
 - Use `allowctl diff --json` to explain what changed between the two most recent scans.
 
 Report in this order:
@@ -64,7 +66,7 @@ Report in this order:
 1. Scope and agents audited.
 2. Highest-risk effective grants, using display names and grant IDs.
 3. MCP servers that are still enabled or blocked.
-4. Residual transfer: permissions `allowctl` can see but cannot edit.
+4. Residual access: permissions `allowctl` can see but cannot edit.
 5. Unknown or incomplete coverage, including managed policy and runtime-only state.
 6. Unsupported agents from `unsupported_agents[]` (for example Cursor or Copilot CLI):
    name them and say their permissions were not checked.
@@ -155,7 +157,7 @@ allowctl restore --snapshot <id> --yes
 
 Use `--force` only when the user explicitly accepts overwriting files that changed
 after the snapshot. Never restore automatically as cleanup. `allowctl restore` without
-`--snapshot` restores the latest snapshot, so never run it by assumption. If the
+`--snapshot` undoes the latest change not yet undone, so never run it by assumption. If the
 snapshot ID is unknown, recover it from the apply output or ask the user.
 
 ## Stop conditions

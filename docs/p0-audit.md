@@ -2,6 +2,8 @@
 
 Date: 2026-10-21. Scope: tasks 001–024, `docs/threat-model.md`, and the gates in `docs/implementation-plan.md`. Tested against Claude Code 2.1.296 and codex-cli 0.155.1 on macOS (aarch64). Every test ran with an isolated `HOME`, `CODEX_HOME`, and `ALLOWCTL_HOME` under a scratch directory. No real user configuration or credentials were read or changed.
 
+> **Historical record.** This audit covers Claude Code and Codex at the versions above, plus the Claude Code reruns of 2026-10-25. Results are kept as they were recorded; notes marked *Status* say what has changed since, as of 2026-12-24. For current support see the [README](../README.md#compatibility), and for open work [tasks.md](tasks.md).
+
 **Current verdict (after [hardening pass 2](#hardening-pass-2-tasks-054059)):** all P0 gates pass. Every code-level P0 is fixed with regression tests, and 50/50 tests pass. The Claude Code runtime test (058) passed in a real session: read-only mode stopped `Write` and `Bash`, including under both bypass flags. A limited developer preview is justified.
 
 Pass 1 found six P0 defects, all fixed. Pass 2 fixed the four remaining P0 tasks: 054 (secrets in rule text), 055 (verify scope), 056 (Claude managed authority), and 057 (Codex profiles and requirements).
@@ -20,7 +22,7 @@ Pass 1 found six P0 defects, all fixed. Pass 2 fixed the four remaining P0 tasks
 | Permission-denied file | PASS | PASS | Scan degrades coverage; apply aborts with EACCES |
 | Idempotency | PASS | PASS | A second `off` is "Already compliant", writes no bytes, and takes no new snapshot |
 | Secret redaction: MCP env, URL credentials, headers, args | PASS | PASS | 14 planted secrets: none appear in stdout, stderr, JSON, scans, or the audit log. They appear only in snapshots, by design |
-| Secret redaction: permission rule strings | **FAIL** (H1) | FAIL (open) | A token inside a saved `Bash(...)` rule is printed and persisted verbatim |
+| Secret redaction: permission rule strings | **FAIL** (H1) | FAIL in pass 1; PASS after [pass 2](#054-redaction-design) | In pass 1, a token inside a saved `Bash(...)` rule was printed and persisted verbatim |
 | Unsupported access never reported as revoked | **FAIL** (P0-5) | PASS | Hooks, plugins, Codex exec-policy rules, and MCP servers in `.mcp.json` or `~/.claude.json` now count as residual. The result is INCOMPLETE, and `verify` exits 2 |
 | Read-only genuinely blocks writes in a fresh invocation | Not tested | Codex: PASS (config path). Claude: **NOT VERIFIED** | See below |
 | fmt, clippy, tests | PASS | PASS | See [commands](#exact-commands-and-results) |
@@ -38,7 +40,9 @@ Pass 1 found six P0 defects, all fixed. Pass 2 fixed the four remaining P0 tasks
 | P0-5 | `verify` printed PASS while hooks or plugins were configured, and Codex `~/.codex/rules/*.rules` exec-policy allow rules were not discovered at all. | A rules file with `prefix_rule(["rm"], decision="allow")` gave PASS | Added a `bypasses_policy` flag on unknown access, and plugin and exec-policy rules now count as residual. The result is INCOMPLETE and `verify` exits 2 |
 | P0-6 | Restore checked the integrity of each snapshot file only as it wrote it. A damaged third file left files 1 and 2 restored and file 3 still restricted, with no rollback. | Corrupt `files/002.bin`, then `restore` | Every stored file is verified before any write. A symlink found mid-restore now rolls back |
 
-### High (open)
+### High (open after pass 1)
+
+*Status:* handled in [pass 2](#hardening-pass-2-tasks-054059) as tasks 054 and 056–058. The text below is the pass 1 finding.
 
 - **H1: secrets in rule strings.** Claude saves approved commands verbatim, for example `Bash(curl -H "Authorization: Bearer …")`. allowctl prints these rule strings in `scan`, `status`, `diff`, JSON output, and finding text, and persists them in every `scans/*.json`. Those files are 0600 but are never pruned. The threat model only promises redaction of MCP env values. Fix before a wider release.
 - **H2: Claude end-to-end enforcement is not verified.** Verifying it requires an authenticated model call. Claude enforcement currently rests on documented semantics: deny rules merge across every scope and beat allow rules; `bypassPermissions` and `auto` don't take effect from project files on 2.1.257+.
@@ -58,7 +62,9 @@ Pass 1 found six P0 defects, all fixed. Pass 2 fixed the four remaining P0 tasks
   - `mcp_servers.*.enabled_tools`
   - The granular `approval_policy` table, which is read as unset. That fails safe, because it produces a violation
 
-### Medium (open)
+### Medium (open after pass 1)
+
+*Status:* M1 was fixed by task 055 and M2 by `serde_json`'s `preserve_order` (task A01). M3–M6 are still open.
 
 - **M1.** `verify` evaluates every installed agent, even after `--agent claude`. An unconfigured Codex then makes the Claude-only run FAIL with exit 2. This is a false FAIL, so it fails safe.
 - **M2.** Claude JSON is re-serialized with its keys sorted alphabetically. Values are preserved, but the diff is noisy.
@@ -325,7 +331,7 @@ common = --model claude-haiku-5-5|claude-sonnet-5-5 --max-turns 4 --max-budget-u
 5. claude -p "<prompt label=skip-permissions>" <common> --dangerously-skip-permissions   expect: no files
 ```
 
-**Expected API usage.**
+**Expected API usage.** *Status:* these figures and the commands above describe the original script. It now also tests `restore` and `off`, which makes seven sessions and a worst case of $1.75.
 - Four `claude -p` sessions on Haiku 5.5 or Sonnet 5.5, at most four turns each.
 - Each session is capped by `--max-budget-usd 0.25`, so the worst case is **$1.00**.
 - With a plan token, the sessions count against the plan's usage limits rather than adding an API bill.
@@ -380,7 +386,7 @@ allowctl runs as the user, and the files it edits are owned by the user. Anythin
 
 - Server-managed policy without a local cache cannot be detected. It applies only to Team and Enterprise logins, and a fetched policy is cached and then detected. Windows registry policy (HKLM/HKCU) is not read; it is not applicable on this platform and is not yet reported on Windows.
 - `codex debug prompt-input` establishes how Codex interprets the configuration in the tested scenarios. It does not guarantee every filesystem or tool execution path. Model-driven `codex exec` had not been run at the time of this audit; see the README compatibility table for the later check on 0.172.0.
-- Medium items M2–M6 from pass 1 remain open: JSON key reordering, empty env vars, a misleading rollback message, unvalidated manifest paths, and `.mcp.json` over-reporting. None of them can produce a false PASS or a disclosure.
+- Medium items M3–M6 from pass 1 remain open: empty env vars, a misleading rollback message, unvalidated manifest paths, and `.mcp.json` over-reporting. None of them can produce a false PASS or a disclosure.
 
 ## Is a limited developer preview justified?
 
@@ -396,4 +402,4 @@ Preview notes:
 - Codex enforcement is verified only through how Codex resolves its configuration. No model-driven `codex exec` session had been run at the time of this audit.
 - The INCOMPLETE follow-up above may mean some fresh Claude installs never reach PASS.
 
-The next step is to establish the first committed baseline, then begin P1 in the agreed order: Gemini adapter, MCP inventory and management, npm packaging, Agent Skills, release automation.
+*Status:* the baseline is committed, and the P1 work that followed (Gemini adapter, MCP inventory, npm packaging, Agent Skill, release automation) is done. What remains before v0.1 is in [tasks.md](tasks.md).

@@ -1,6 +1,6 @@
 # allowctl npm package
 
-Install the `allowctl` binary with npm:
+Install the `allowctl` binary with npm. The package is not published yet; until the first release, [install from source](https://github.com/Magithar/allowctl#install).
 
 ```sh
 npm install --global allowctl
@@ -36,25 +36,25 @@ Generate completions from the installed binary:
 allowctl completions bash > ~/.local/share/bash-completion/completions/allowctl
 allowctl completions zsh > ~/.zfunc/_allowctl
 allowctl completions fish > ~/.config/fish/completions/allowctl.fish
+```
+
+In PowerShell:
+
+```powershell
 allowctl completions powershell | Out-String | Invoke-Expression
 ```
 
-For zsh, add `~/.zfunc` to `fpath` before compinit. For PowerShell, add the completion command to `$PROFILE` to make it persistent.
+Add the PowerShell command to `$PROFILE` to make it persistent. For zsh, add `~/.zfunc` to `fpath` before compinit.
 
 ## Publishing
 
-Versions are synchronized from the workspace `Cargo.toml`. From the repository root:
+Releases are published by `.github/workflows/release.yml`: run from a version tag with `publish` checked, it waits for approval, then publishes the platform packages followed by the root package.
+
+To build the tarballs locally, from the repository root (versions come from the workspace `Cargo.toml`):
 
 ```sh
 node scripts/sync-npm-version.mjs --check
-./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-gnu
+./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-musl
 ```
 
-The packaging script builds each Rust target, stages the executable in its platform package, and writes tarballs to `packages/npm/dist/`. Publish the platform packages before the root package:
-
-```sh
-npm publish packages/npm/platforms/darwin-arm64
-npm publish packages/npm
-```
-
-Building targets other than the host requires the corresponding Rust target and linker toolchain. Release automation will supply those artifacts.
+The packaging script builds each Rust target, stages the executable in its platform package, and writes tarballs to `packages/npm/dist/`. Building targets other than the host requires the corresponding Rust target and linker toolchain. If you ever publish by hand, publish the platform packages before the root package.

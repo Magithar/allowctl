@@ -24,7 +24,7 @@
 
 | Threat | Mitigation |
 | --- | --- |
-| Scanning mutates configuration | Adapters are read-only; only the policy layer writes, after snapshot and confirmation. |
+| Scanning mutates configuration | Adapters are read-only; the policy layer makes every permission change, after snapshot and confirmation. `allowctl setup` is the only other writer: it registers the MCP server after confirmation, with an atomic write and no snapshot. |
 | An OpenCode project, `--auto`, or a saved approval re-allows access | allowctl writes deny `policies` to every existing global file; global policies are evaluated after project ones. `verify` fails if a later entry lifts one. Machine-wide policy, Console policy, plugins, and OpenCode 1.x remain residual. |
 | A model approves Codex requests instead of the user | `approvals_reviewer` is set to `user`; `verify` fails if it changes. The `--approve-for-me` launch flag remains residual. |
 | A trusted Codex project in another folder loosens `readonly` | The top-level `.codex` folder of every trusted project and its git worktrees is checked, and one that loosens the policy is reported as residual. `off` revokes the trust. |
@@ -36,8 +36,8 @@
 | Concurrent edit overwritten during apply | Every target is re-hashed against the plan immediately before writing; mismatch aborts before any write. |
 | Partial write leaves broken config | Temp file + `fsync` + atomic rename; rollback of all attempted files on failure. |
 | Crash after some writes | Snapshot and receipt are written before/after; restore can recover exact bytes. |
-| Restore clobbers unrelated edits | Current hash must equal the snapshot hash or the receipt's after-hash; otherwise conflict unless `--force`. |
-| Path traversal via `--snapshot` | Snapshot ids and stored filenames must be single components; manifests must match the requested id. |
+| Restore clobbers unrelated edits | The current hash must equal the snapshot or a state allowctl itself wrote since; otherwise conflict unless `--force`. |
+| Path traversal via `--snapshot` | Snapshot ids and stored filenames must be single components; manifests must match the requested id. Target paths inside a manifest are not yet checked against the original files; tampering with one needs a same-user attacker. |
 | Symlink attack during edit/restore | Symlinked targets are refused; writes replace rather than follow links. |
 | Snapshot tampering | Snapshot file hashes are verified before restore. |
 | Secret leakage in output and state | Rule text is held in memory only; output, JSON, scans, receipts, and the audit log carry redacted summaries, ids, and digests. Parser errors omit source lines. MCP env values are never printed; control characters are sanitized. |

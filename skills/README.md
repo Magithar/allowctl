@@ -6,13 +6,14 @@ safely.
 ## allowctl
 
 `skills/allowctl/` teaches an agent to audit and reduce persistent permissions for
-Claude Code, OpenAI Codex, OpenCode, and Gemini CLI. It defaults to read-only inspection, requires
-explicit approval before mutations, and reports residual access instead of claiming a
-full lockdown.
+Claude Code, OpenAI Codex, OpenCode, and Gemini CLI. It defaults to read-only
+inspection, requires explicit approval before mutations, and reports residual access
+instead of claiming a full lockdown.
 
 ### Install
 
-Copy the skill directory into a location your agent scans:
+The skill needs the `allowctl` command; see [Install](../README.md#install). Then, from the
+repository root, copy the skill directory into a location your agent scans:
 
 ```sh
 # Claude Code, user scope

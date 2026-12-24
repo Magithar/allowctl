@@ -12,7 +12,7 @@
 ```
 allowctl (CLI)
   ├── allowctl-policy      orchestration: plan, apply, verify, restore
-  ├── allowctl-adapters    Claude Code, Codex, Gemini CLI
+  ├── allowctl-adapters    Claude Code, Codex, OpenCode, Gemini CLI
   └── allowctl-core        models, discovery, state, filesystem, errors
 ```
 
@@ -21,7 +21,7 @@ allowctl (CLI)
 | `allowctl-core` | Shared data model, path discovery, safe read/write primitives, scan snapshots, receipts, audit log, scan diffs. |
 | `allowctl-adapters` | Agent-specific discovery, risk classification, and edit planning behind `AgentAdapter`. |
 | `allowctl-policy` | Merges adapter plans, validates conflicts, snapshots, applies, rolls back, verifies, restores. |
-| `allowctl-cli` | Argument parsing, confirmation, human/JSON output, exit codes. |
+| `allowctl-cli` | Argument parsing, confirmation, plain, detailed, and JSON output, exit codes, `setup`, and the `serve` MCP server. |
 
 ## Adapter interface
 
@@ -44,7 +44,7 @@ An adapter returns:
 - **Unknown access** — access that configuration inspection cannot prove is removed.
 - **Edit plans** — exact before/after bytes, expected input hashes, per-file summaries, and independent verification checks.
 
-Adapters never write files. The policy layer is the only writer.
+Adapters never write files. The policy layer makes every permission change. The one other writer is `allowctl setup`, which only registers the MCP server (see [Agent integration](#agent-integration)).
 
 ## Scan flow
 
@@ -54,7 +54,7 @@ DiscoveryContext → adapters.scan() → AgentScan[] → ScanReport
                                       └── persisted under $ALLOWCTL_HOME/scans
 ```
 
-Discovery resolves `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`, project ancestors, and each agent's system and managed paths. Each source is parsed independently. Parse/read failures downgrade coverage and produce warnings; they do not cause a partial scan to be presented as complete.
+Discovery resolves `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`, project ancestors, and each agent's system and managed paths. Agents without an adapter are only looked up by their default configuration location and named; their files are never opened. Each source is parsed independently. Parse/read failures downgrade coverage and produce warnings; they do not cause a partial scan to be presented as complete.
 
 ## Plan flow
 
@@ -91,7 +91,7 @@ PreparedPlan
 
 Failure handling:
 
-- A hash mismatch aborts before any write.
+- A hash mismatch aborts before any write, and the unused snapshot is discarded.
 - A write failure rolls back all files attempted in that operation.
 - A receipt failure rolls back all writes and records the outcome.
 - A no-op still writes a receipt so that verification reflects the latest requested policy.
@@ -103,7 +103,7 @@ Snapshots are immutable inputs to restore. Restore verifies the snapshot file ha
 ```
 latest AppliedReceipt
   → re-evaluate every saved Check
-  → rescan every installed agent
+  → rescan, then keep only the agents the receipt targeted
   → enforce profile violations (or only selected grants)
   → VerifyReport
 ```
@@ -120,13 +120,15 @@ Checks are independent of the adapter that created them: JSON pointers and TOML 
 ## Restore flow
 
 ```
-snapshot
-  → compare current hash to snapshot hash
-  → if changed and not equal to the receipt's after-hash: conflict
-  → unless --force, stop
+snapshot (default: the latest one not yet restored)
+  → verify every stored file against its recorded hash
+  → compare each current hash to the snapshot and to the states allowctl wrote since
+  → anything else is a conflict: stop, unless --force
   → write snapshot bytes / remove files that did not exist
   → write RestoreReceipt
 ```
+
+Accepting any state allowctl itself wrote lets repeated `restore` calls unwind a chain such as `readonly` followed by `off`. `undo` is an alias of `restore`.
 
 Restoring does not delete the apply receipt. Running `verify` afterwards therefore reports that the last applied policy is no longer in effect.
 
@@ -151,11 +153,15 @@ Claude Code settings are processed in ascending scope precedence:
 managed (100) > project-local (50) > project (40) > user-local (30) > user (20)
 ```
 
+Codex also uses a system scope (10), below the user file, and a profile scope (5) for files that apply only with `--profile`.
+
 Later sources override earlier scalar settings such as `defaultMode`. Permission rules from all sources remain visible, but a deny rule shadows matching allow/ask rules regardless of scope, mirroring the conservative interpretation of Claude's deny precedence.
 
 Claude MCP servers come from `~/.claude.json`, project `.mcp.json`, and organization-managed `managed-mcp.json`; definitions are never rewritten. `off` and `readonly` add a user-level `mcp__*` deny, and revoking one server adds `mcp__<server>__*` plus a `disabledMcpjsonServers` entry for project `.mcp.json` servers so Claude Code does not start them. `allowctl mcp` reports servers as enabled, disabled, or blocked. Organization-managed MCP servers remain residual because their definitions cannot be disabled locally.
 
-Codex user config establishes project trust. A project `.codex/config.toml` is loaded only if that project is trusted in the user config. User and trusted project settings are merged by precedence for effective approval, sandbox, and network values.
+Codex user config establishes project trust. Trust is decided for the project root (the git root, else the working directory); when it is trusted, every `.codex/config.toml` from the root down to the working directory is loaded. A linked git worktree inherits the trust of its main checkout. System, user, trusted project, and managed settings are merged by precedence for effective approval, sandbox, and network values. `requirements.toml`, managed files, and `--profile` files are read-only and reported as residual when they could loosen the result. Under `readonly`, the top-level `.codex` folder of every other trusted project and its worktrees is checked too.
+
+OpenCode evaluates `policies` in the order project, global, system, and the last match wins, so allowctl appends `tool.use` and `mcp.use` denials to the global `opencode.json` and `opencode.jsonc`, whichever exist. A dedicated check fails if a later entry lifts one. OpenCode 1.x ignores `policies`, so allowctl also writes the older `permission` setting, which a project can override; without a sign of version 2 the result is residual.
 
 Gemini CLI policy is layered by tier:
 
@@ -167,15 +173,30 @@ Workspace policy is disabled upstream and is not loaded. Policy rules are ordere
 
 Gemini user and project settings are read for effective tool core, approval mode, boolean security flags, and MCP server definitions. Project grants and user policy rules are shadowed when a higher-precedence rule covers the same tool or MCP server. allowctl writes one user policy file (`~/.gemini/allowctl-policy.toml`) at priority 999 and appends its absolute path to `policyPaths`; Gemini rejects workspace policy files, so user policy is the global enforcement point.
 
+## Agent integration
+
+`allowctl setup` registers `allowctl serve` as an MCP server. For Claude Code it runs `claude mcp add --scope user`; for Codex and OpenCode it edits the user configuration directly, with an atomic write but no snapshot. It refuses while restrictions are in place, because they block MCP tools, and under `npx`.
+
+`allowctl serve` speaks MCP over stdio and opens no port. It offers four tools:
+
+| Tool | Effect |
+| --- | --- |
+| `scan` | Read-only report of current permissions. |
+| `preview` | Builds a plan and returns its `plan_id` and `what_will_change`. |
+| `restrict` | Applies `off` or `readonly` only if the plan still matches `plan_id` and `what_will_change` is repeated exactly. |
+| `verify` | Re-checks the last applied operation. |
+
+There is no restore tool, and a plan that would drop allowctl's own Gemini denials is refused. The approval prompt for `restrict` belongs to the agent, so allowctl cannot prove that a person answered it.
+
 ## Distribution
 
-The CLI is a single Rust binary. `allowctl completions <shell>` renders static completion scripts without reading agent configuration or touching state. The npm root package contains only a Node launcher and metadata; six optional platform packages carry the prebuilt executables, so installs do not run postinstall scripts or download from the network. `ALLOWCTL_BINARY` overrides binary discovery for local builds and tests. `scripts/sync-npm-version.mjs` keeps npm versions aligned with `[workspace.package]`, and `scripts/package-npm.sh` stages target binaries and produces publishable tarballs. The Agent Skill in `skills/allowctl/` is distributed as plain files; `scripts/validate-skills.mjs` checks its frontmatter, names, and relative links.
+The CLI is a single Rust binary. `allowctl completions <shell>` renders static completion scripts without reading agent configuration or touching state. The npm root package contains only a Node launcher and metadata; six optional platform packages carry the prebuilt executables, so installs do not run postinstall scripts or download from the network. `ALLOWCTL_BINARY` overrides binary discovery for local builds and tests. `scripts/sync-npm-version.mjs` keeps npm versions aligned with `[workspace.package]`, and `scripts/package-npm.sh` stages target binaries and produces publishable tarballs. `release.yml` builds the six targets (Linux ones as static musl binaries) and, for an approved version tag, attests the archives, creates a draft GitHub Release, and publishes the platform packages before the root package. The Agent Skill in `skills/allowctl/` is distributed as plain files; `scripts/validate-skills.mjs` checks its frontmatter, names, and relative links.
 
 ## Integrity and safety invariants
 
 - Discovery never writes agent configuration.
-- Every config write is preceded by a snapshot containing exact prior bytes.
-- All writes are hash-checked immediately before the first write.
+- Every permission change is preceded by a snapshot containing exact prior bytes. `setup` only adds its server entry and takes none.
+- All permission changes are hash-checked immediately before the first write.
 - Writes are atomic and preserve the target's Unix mode.
 - Symlinked configuration is refused for mutation and restore.
 - Snapshot ids and stored filenames must be single path components.

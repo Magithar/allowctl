@@ -8,7 +8,7 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 
 - [x] **001 — Workspace scaffold.** Rust workspace with core, adapters, policy, and CLI crates.
 - [x] **002 — Shared model.** Agents, scopes, rules, risk, findings, coverage, plans, checks, reports.
-- [x] **003 — Discovery context.** `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`, project ancestors, managed Claude path, and Gemini system/managed paths.
+- [x] **003 — Discovery context.** `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ALLOWCTL_HOME`, project ancestors, and each agent's system and managed paths.
 - [x] **004 — Safe filesystem.** Hash, atomic write, private dirs/files, symlink checks, audit append.
 - [x] **005 — State store.** Scans, snapshots, apply receipts, restore receipts, audit log, scan diff.
 
@@ -22,6 +22,9 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 - [x] **010b — Gemini planning.** User policy file, `policyPaths`, safe tool core, security flags, approval mode, MCP denial, checks, idempotence, restore.
 - [x] **011 — Scan CLI and output.** Human table, JSON, persisted scans, diff.
 
+- [x] **OpenCode discovery and planning.** Global, project, and system `opencode.json(c)`, built-in defaults, global deny `policies` plus the 1.x `permission` setting, comments kept.
+- [x] **Unsupported agents.** Found by configuration location only and named in `scan`, `status`, and `verify`.
+
 ## Mutation and verification
 
 - [x] **012 — Claude planning.** Remove profile-relevant grants, add exact and base denials, reset mode, checks, idempotence.
@@ -30,9 +33,15 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 - [x] **015 — Grant selection.** `revoke --grant` only affects selected grants and verifies only those.
 - [x] **016 — Policy apply.** Merge, conflict detection, snapshot, hash gate, atomic writes, rollback, receipt, audit.
 - [x] **017 — Verification.** Saved checks + rescan, controllable vs residual access, exit codes.
-- [x] **018 — Restore.** Snapshot integrity, conflict detection, `--force`, rollback.
+- [x] **018 — Restore.** Snapshot integrity, conflict detection, `--force`, rollback. Repeating it undoes earlier changes in turn.
 - [x] **019 — CLI safety.** TTY confirmation, `--yes`, dry-run, global JSON, error exit codes.
 - [x] **020 — Snapshot hardening.** Path-component validation, manifest id match, hash verification before restore.
+
+## Usability and agent integration
+
+- [x] **Guided first run.** `allowctl` alone shows what agents can do and offers `readonly`; plain English by default, `--details` for everything.
+- [x] **`allowctl serve`.** Local MCP server with `scan`, `preview`, `restrict`, and `verify`; no restore.
+- [x] **`allowctl setup`.** Registers the server in Claude Code, Codex, and OpenCode.
 
 ## Quality gates
 

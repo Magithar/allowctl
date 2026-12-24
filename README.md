@@ -102,17 +102,13 @@ On macOS, the binaries are not yet signed with an Apple Developer ID. An archive
 xattr -d com.apple.quarantine ./allowctl
 ```
 
-From source:
+From a checkout of this repository (Rust 1.85 or newer):
 
 ```sh
 cargo install --locked --path crates/allowctl-cli
 ```
 
-Cargo installs to `~/.cargo/bin`. If your shell then says `command not found: allowctl`, add that folder to your `PATH`, for example in `~/.zshrc`:
-
-```sh
-export PATH="$HOME/.cargo/bin:$PATH"
-```
+Cargo installs to `~/.cargo/bin`. If your shell then says `command not found: allowctl`, add that folder to your `PATH` as shown at the top of this page.
 
 ### Agent Skill
 
@@ -147,7 +143,7 @@ node scripts/validate-skills.mjs
 Build npm tarballs for one or more Rust targets:
 
 ```sh
-./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-gnu
+./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-musl
 ```
 
 ## Everyday commands
@@ -175,14 +171,14 @@ allowctl off --yes
 | --- | --- |
 | *(none)* | Show what your agents can do. In a terminal, offer to make them read-only. |
 | `scan [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
-| `status [--json]` | Summarized table and highest-risk grants. |
+| `status [--json]` | Summarized table and highest-risk grants. With `--json`, the same report as `scan`. |
 | `mcp [--agent <id>] [--json]` | Inventory MCP servers with enabled, disabled, or blocked status. |
 | `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
 | `readonly` | Preserve reads and network, deny shell, writes, delegation, MCP, and sandbox escalation. |
 | `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
-| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. |
-| `diff [--json]` | Compare the two most recent scans. |
+| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. Alias: `undo`. |
+| `diff [--json]` | Compare the two most recent scans. If they covered different agents, for example after `--agent`, the other agents' permissions show as added or removed. |
 | `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code, Codex, and OpenCode as an MCP server. |
 | `serve` | Run a local MCP server so an agent can scan, preview, and, with your approval, restrict. See [Use it from your agent](#use-it-from-your-agent). |
 | `completions <shell>` | Generate bash, zsh, fish, PowerShell, or Elvish completions. |
@@ -197,7 +193,7 @@ allowctl setup
 
 This connects allowctl to Claude Code, Codex, and OpenCode. Start a new session and say "Use allowctl to make you read-only". The agent shows every change first and then asks for your approval; the change is applied only if it still matches what was shown. The approval prompt says in plain words what will change; allowctl writes that text and refuses any other wording.
 
-`setup` registers `allowctl serve`, a local MCP server that opens no network port and needs no token. For Claude Code it runs `claude mcp add`, so the `claude` command must be installed. For Codex it adds an `mcp_servers.allowctl` table to `config.toml`, with approval always required for restricting. Run `allowctl setup` again if you move or reinstall allowctl elsewhere. To disconnect, run `claude mcp remove allowctl -s user` or `codex mcp remove allowctl`.
+`setup` registers `allowctl serve`, a local MCP server that opens no network port and needs no token. For Claude Code it runs `claude mcp add`, so the `claude` command must be installed. For Codex it adds an `mcp_servers.allowctl` table to `config.toml`, with approval always required for restricting. Run `allowctl setup` again if you move or reinstall allowctl elsewhere. It refuses to run under `npx`, whose temporary folder can disappear, and while restrictions are in place, because they block the server; run `allowctl undo` first. Unlike `off` and `readonly`, it takes no snapshot, so `allowctl undo` does not remove the connection. To disconnect, run `claude mcp remove allowctl -s user` or `codex mcp remove allowctl`; for OpenCode, delete the `allowctl` entry under `mcp` (or `mcp.servers`) and the `allowctl_restrict` rule from the global `opencode.json` or `opencode.jsonc`.
 
 - **Approval.** Claude Code is told to ask a person on every `restrict` call, including in `bypassPermissions` mode. That prompt is enforced by the agent, not by allowctl.
 - **Undo from a terminal.** The server has no restore tool and refuses changes that would give access back. Run `allowctl undo`.
@@ -240,14 +236,15 @@ When a grant target is used, `verify` checks only the selected grants and does n
 | Codex sandbox | `read-only` | `read-only` |
 | Codex writable roots | removed | removed |
 | Codex project trust | revoked | preserved |
-| Gemini approval mode | `default` | `default` |
+| Claude Code permission mode | `default`, or a stricter `plan` or `dontAsk` | `default`, or a stricter `plan` or `dontAsk` |
+| Gemini approval mode | `default`, or a stricter `plan` | `default`, or a stricter `plan` |
 | Gemini YOLO / always-allow | disabled | disabled |
 | Gemini user policy | shell, writes, delegation, network, MCP denied | shell, writes, delegation, MCP denied |
 | Gemini folder trust checking | enabled | enabled |
 | Gemini trusted folders | reported, not edited | reported, not edited |
 | OpenCode policies | shell, edits, subagents, web, MCP denied | shell, edits, subagents, MCP denied |
 
-Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but never rewritten. MCP tools are denied with `mcp__*`; revoking a project `.mcp.json` server also adds it to `disabledMcpjsonServers` so Claude Code does not start it. Use `allowctl mcp` to inspect server status.
+Claude Code deny rules, `defaultMode: default` (a stricter `plan` or `dontAsk` is kept), and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but never rewritten. MCP tools are denied with `mcp__*`; revoking a project `.mcp.json` server also adds it to `disabledMcpjsonServers` so Claude Code does not start it. Use `allowctl mcp` to inspect server status.
 
 ### Codex
 
@@ -265,7 +262,7 @@ OpenCode allows almost everything unless told otherwise, so `scan` lists those d
 
 ### Gemini CLI
 
-Gemini CLI is restricted through a user-level settings file and an allowctl-managed policy file (`~/.gemini/allowctl-policy.toml`, added to `policyPaths`). Gemini stops loading `~/.gemini/policies/` once `policyPaths` lists anything, so when no other path is configured allowctl also lists that directory, keeping your own policy rules in force. The policy is global to every Gemini project: it denies shell, writes, delegation, and all MCP servers, and it denies network tools for `off` but not `readonly`. This is required because Gemini disables workspace policy files; dangerous project `settings.json` grants are read-only and are shadowed by the user policy. The `allowctl-policy.toml` file is created if `~/.gemini` exists, and `settings.json` is created if missing. Folder trust checking is enabled; `trustedFolders.json` is read but never edited, so a trusted folder remains residual access.
+Gemini CLI is restricted through a user-level settings file and an allowctl-managed policy file (`~/.gemini/allowctl-policy.toml`, added to `policyPaths`). Gemini stops loading `~/.gemini/policies/` once `policyPaths` lists anything, so when no other path is configured allowctl also lists that directory, keeping your own policy rules in force. The policy is global to every Gemini project: it denies shell, writes, delegation, and all MCP servers, and it denies network tools for `off` but not `readonly`. This is required because Gemini disables workspace policy files; dangerous project `settings.json` grants are read-only and are shadowed by the user policy. The `allowctl-policy.toml` file is created if `~/.gemini` exists, and `settings.json` is created if missing. In `settings.json`, allowctl also limits `tools.core`: a list you already have loses its write, shell, network, and MCP tools as the profile requires, and otherwise a read-only set is written. Folder trust checking is enabled; `trustedFolders.json` is read but never edited, so a trusted folder remains residual access.
 
 ## Exit codes
 
@@ -273,13 +270,14 @@ Gemini CLI is restricted through a user-level settings file and an allowctl-mana
 | --- | --- |
 | `0` | Success. `off`/`readonly` can be `0` while reporting `INCOMPLETE` residual access. |
 | `1` | Operational error: I/O, parse failure, conflict, unsafe path, missing state. |
-| `2` | Verification failure, or refused non-interactive mutation without `--yes`. |
+| `2` | Verification failure, a change refused without `--yes` in a non-interactive session, or an invalid request: an unknown flag, targets that cannot be combined, or an agent the command does not cover. |
 
 `verify` exits `2` for failed checks **and** for residual access outside allowctl's control, including hooks, plugins, extensions, commands set in Claude Code settings (such as `statusLine` and `apiKeyHelper`), allow rules for tools allowctl does not recognize, trusted Gemini folders, managed policy, and Codex execution-policy rules, which can act outside the applied policy. `off` and `readonly` exit `0` when all controllable checks pass, even if residual access is reported; the output says `INCOMPLETE` in that case.
 
 ## State and safety
 
 - State lives in `${ALLOWCTL_HOME:-~/.allowctl}` with `0700` directories and `0600` files.
+- Every change made by `off`, `readonly`, and `revoke` is preceded by a snapshot. `setup` is the exception: it adds one server entry and takes no snapshot.
 - Snapshots contain the exact prior bytes of edited files. They may contain credentials, so they are owner-only.
 - Edits use a temp file, `fsync`, and atomic rename.
 - Before writing, allowctl re-hashes each target and aborts on a conflict.
@@ -305,6 +303,7 @@ OpenCode:
 - `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`: `opencode.json` and `opencode.jsonc` (editable)
 - `opencode.json(c)` and `.opencode/opencode.json(c)` in the working directory and its parents; read-only
 - `opencode.json(c)` at `/etc/opencode/` on Linux, `/Library/Application Support/opencode/` on macOS, or `%ProgramData%\opencode\` on Windows; read-only
+- `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`, reported as residual access when set
 
 Gemini CLI:
 
@@ -334,7 +333,7 @@ See [docs/tasks.md](docs/tasks.md) for the active roadmap, and [docs/architectur
 - Enterprise managed policy may override local changes; it is reported as residual, not silently overwritten.
 - Agents other than Claude Code, Codex, OpenCode, and Gemini CLI are only detected and named, never read or restricted. See [Other agents](#other-agents).
 - Hooks, plugins, extensions, OAuth credentials, sessions, trusted folders, and launch flags remain outside allowctl's control.
-- The Codex adapter models the stable approval/sandbox/MCP/trust settings. Beta permission profiles and per-profile config files are reported as unknown.
+- The Codex adapter models the stable approval/sandbox/MCP/trust settings. Beta permission profiles are reported as unknown. Per-profile config files are read and reported as configured but not effective, and never edited.
 - The Gemini adapter models user/project settings, trusted folders, MCP servers, and TOML policy rules. Workspace policy files are not loaded by Gemini itself; admin policy, extensions, hooks, custom tools, and a trusted folder remain residual.
 - Conditional Gemini policy rules (`argsPattern`, `commandRegex`, `modes`, `interactive`, `toolAnnotations`, `subagent`) are reported as warnings and are not used to prove that access was removed.
 - Gemini CLI has been superseded upstream by Antigravity CLI; this adapter targets Gemini CLI configuration only.

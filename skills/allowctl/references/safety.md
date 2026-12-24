@@ -10,7 +10,7 @@ end at the files it can read and write. Report that boundary plainly.
 2. **A request to inspect is not a request to change.** Words such as audit, check,
    review, explain, or "see what is allowed" authorize read-only commands only.
 3. **`--yes` is not consent.** It avoids a prompt in a non-interactive session. Only a
-   human can authorize a mutation.
+   human can authorize a mutation. `setup` also changes agent configuration.
 4. **Confirm the exact scope.** One agent, one project, or every installed agent are
    different operations. Do not widen the scope without a new request.
 5. **No hidden cleanup.** Do not apply a profile, revoke grants, or restore a snapshot
@@ -42,6 +42,7 @@ ask. Do not retry with more permissive flags.
 | Network tools | denied | preserved |
 | Additional read roots | removed | preserved |
 | Codex approval reviewer | `user` | `user` |
+| Codex sandbox | `read-only` | `read-only` |
 | Codex project trust | revoked | preserved |
 | Gemini trusted folders | reported, not edited | reported, not edited |
 
@@ -57,9 +58,9 @@ control. It is not necessarily a bug. Common sources:
 - **Claude Code:** OAuth credentials, live sessions, hooks, plugins, runtime flags,
   managed settings, `~/.claude.json` project grants, and the dynamic tool surface of
   MCP servers. Managed MCP servers are not shadowed.
-- **Codex:** settings of other trusted projects under `readonly`, OAuth credentials, running sessions, execution-policy rule files, beta
-  permission profiles, managed configuration, and per-profile config that is only
-  active at launch. Approval policy and sandbox settings reduce access but are not a
+- **Codex:** settings of other trusted projects under `readonly`, OAuth credentials,
+  running sessions, execution-policy rule files, beta permission profiles, managed
+  configuration, and per-profile config that is only active at launch. Approval policy and sandbox settings reduce access but are not a
   kernel sandbox.
 - **OpenCode:** plugins, custom tools, version 1.x, managed preferences, and
   organization policy.
@@ -127,6 +128,14 @@ configured but not effective.
 
 Execution-policy rule files can permit actions outside the model and are residual.
 Do not describe `sandbox_mode = "read-only"` as a guarantee that no process can write.
+
+### OpenCode
+
+`allowctl` adds deny `policies` to the global `opencode.json` or `opencode.jsonc`. A
+project, `--auto`, or a saved approval cannot lift them. OpenCode 2 applies them within a
+moment, even in an open chat. OpenCode 1.x ignores `policies`; the older `permission`
+setting is also written, but a project can override it, so the result is `INCOMPLETE`
+unless there is a sign of version 2.
 
 ### Gemini CLI
 
