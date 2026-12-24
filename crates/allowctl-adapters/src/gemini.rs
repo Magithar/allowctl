@@ -2117,8 +2117,8 @@ fn normalize_path(path: &Path) -> PathBuf {
 
 fn expand_path(value: &str) -> PathBuf {
     if let Some(rest) = value.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+        if let Ok(home) = allowctl_core::discovery::home_dir() {
+            return home.join(rest);
         }
     }
     PathBuf::from(value)

@@ -71,7 +71,7 @@ P0 · Claude Code, Codex, and OpenCode supported, Gemini CLI preview. Working in
 
 Not required for v0.1:
 
-- **B04 — Windows test suite in CI.** Builds are produced; tests do not run on Windows yet.
+- **B04 — Windows test suite in CI.** Done. Left out there: `setup` with Claude Code, whose stand-in is a shell script, and checks of Unix file modes and symbolic links. Still needed before Windows is more than experimental: a check with the real agents.
 - **B10 — crates.io publish.** The `allowctl` name is free; requires publishing four crates in dependency order.
 
 ## v0.2 — Broader free compatibility

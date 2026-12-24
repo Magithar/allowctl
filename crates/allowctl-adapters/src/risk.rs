@@ -279,7 +279,8 @@ fn classify_network(specifier: Option<&str>) -> RiskAssessment {
 }
 
 pub fn is_sensitive_path(value: &str) -> bool {
-    let value = value.to_ascii_lowercase();
+    // Windows paths can be written either way.
+    let value = value.to_ascii_lowercase().replace('\\', "/");
     [
         "/.ssh",
         ".ssh/",
@@ -539,6 +540,20 @@ mod tests {
             classify_rule("WebFetch(domain:example.com)").level,
             RiskLevel::Medium
         );
+    }
+
+    #[test]
+    fn sensitive_paths_are_known_with_either_slash() {
+        for path in [
+            "~/.ssh/**",
+            r"C:\Users\me\.ssh\**",
+            r"C:\Users\me\.aws\config",
+            r"C:\Users\me\.codex\auth.json",
+            "//c/Users/me/.kube/config",
+        ] {
+            assert!(is_sensitive_path(path), "{path}");
+        }
+        assert!(!is_sensitive_path(r"C:\Users\me\project\src"));
     }
 
     #[test]

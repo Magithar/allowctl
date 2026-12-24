@@ -159,11 +159,24 @@ impl DiscoveryContext {
 }
 
 pub fn home_dir() -> Result<PathBuf> {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
+    // The agents go by USERPROFILE on Windows, where a HOME set by another tool
+    // can name a different folder.
+    let names = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    names
+        .iter()
+        .filter_map(env::var_os)
+        .find(|value| !value.is_empty())
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .ok_or_else(|| Error::state("cannot determine home directory (HOME is not set)"))
+        .ok_or_else(|| {
+            Error::state(format!(
+                "cannot determine home directory ({} is not set)",
+                names[0]
+            ))
+        })
 }
 
 pub fn claude_managed_dir() -> Option<PathBuf> {

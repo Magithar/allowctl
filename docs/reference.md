@@ -209,7 +209,7 @@ Agent configuration formats change between releases. Newer versions than those l
 | --- | --- | --- |
 | macOS arm64 and x64 | Yes | Tests run in CI on arm64; live agent checks were run on macOS |
 | Linux x64 and arm64 | Yes, statically linked (musl) | Tests run in CI on x64. The binary needs no particular glibc version; the arm64 build was checked on Ubuntu 20.04, Debian 11, and Alpine |
-| Windows x64 and arm64 | Experimental | Only the build and `--version` are checked in CI; the test suite does not run on Windows yet, so review every `--dry-run` before applying |
+| Windows x64 and arm64 | Experimental | Tests run in CI on x64, except those for `setup` with Claude Code. No live agent check has been run on Windows, so review every `--dry-run` before applying |
 
 ## Limitations
 

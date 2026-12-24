@@ -8,6 +8,11 @@ use std::os::unix::fs::PermissionsExt;
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// A path as it is written inside quotes in JSON and TOML.
+fn escaped(path: &Path) -> String {
+    path.display().to_string().replace('\\', "\\\\")
+}
+
 struct Fixture {
     _temp: TempDir,
     home: PathBuf,
@@ -78,6 +83,7 @@ impl Fixture {
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("CLAUDE_CONFIG_DIR", self.home.join(".claude"))
             .env("CODEX_HOME", self.home.join(".codex"))
             .env("CLAUDE_JSON_PATH", self.home.join(".claude.json"))
@@ -151,7 +157,7 @@ trust_level = "trusted"
 command = "demo-server"
 env = {{ TOKEN = "super-secret-value" }}
 "#,
-        project.display()
+        escaped(project)
     )
 }
 
@@ -265,47 +271,20 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     assert!(codex.contains("enabled = false"));
     assert!(codex.contains("trust_level = \"untrusted\""));
 
-    assert_eq!(
-        fs::metadata(fixture.state.join("snapshots"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
     let snapshots = fixture.snapshots();
     assert_eq!(snapshots.len(), 1);
-    let snapshot = &snapshots[0];
-    assert_eq!(
-        fs::metadata(snapshot).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(snapshot.join("files"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(snapshot.join("manifest.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    let stored = fs::read_dir(snapshot.join("files"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    assert_eq!(
-        fs::metadata(stored).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    // Windows keeps them private by where they are: inside the user's profile.
+    #[cfg(unix)]
+    {
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let snapshot = &snapshots[0];
+        let stored = fs::read_dir(snapshot.join("files")).unwrap().next();
+        assert_eq!(mode(&fixture.state.join("snapshots")), 0o700);
+        assert_eq!(mode(snapshot), 0o700);
+        assert_eq!(mode(&snapshot.join("files")), 0o700);
+        assert_eq!(mode(&snapshot.join("manifest.json")), 0o600);
+        assert_eq!(mode(&stored.unwrap().unwrap().path()), 0o600);
+    }
 
     let verify = fixture.run(&["verify", "--details"]);
     assert_eq!(verify.status.code(), Some(2));
@@ -656,7 +635,7 @@ sandbox_mode = "workspace-write"
 [projects."{}"]
 trust_level = "untrusted"
 "#,
-        fixture.project.display()
+        escaped(&fixture.project)
     ));
     let project_before = fs::read(&project_config).unwrap();
 
@@ -810,8 +789,8 @@ trust_level = "trusted"
 [projects."{}"]
 trust_level = "trusted"
 "#,
-            fixture.project.display(),
-            child.display()
+            escaped(&fixture.project),
+            escaped(&child)
         ),
     )
     .unwrap();
@@ -987,6 +966,26 @@ fn codex_default_permissions_override_is_not_reported_as_read_only() {
 }
 
 #[test]
+fn claude_project_permissions_are_found_however_the_folder_is_written() {
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    let native = escaped(&fixture.project);
+    // As Claude Code writes it on Windows.
+    let slashes = fixture.project.display().to_string().replace('\\', "/");
+    for folder in [native, slashes] {
+        fs::write(
+            fixture.home.join(".claude.json"),
+            format!(r#"{{"projects":{{"{folder}":{{"allowedTools":["Bash(rm:*)"]}},"/other":{{"allowedTools":["Write"]}}}}}}"#),
+        )
+        .unwrap();
+        let scan = fixture.json(&["scan", "--all", "--json"]);
+        let text = agent(&scan, "claude_code")["permissions"].to_string();
+        assert!(text.contains("Bash(rm"), "{folder}: {text}");
+        assert!(!text.contains("Write"), "{folder}: {text}");
+    }
+}
+
+#[test]
 fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
     let fixture = Fixture::new();
     mark_git_root(&fixture.project);
@@ -996,7 +995,7 @@ fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
     fs::write(&child_config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
     fixture.write_codex(&format!(
         "approval_policy = \"on-request\"\nsandbox_mode = \"read-only\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        fixture.project.display()
+        escaped(&fixture.project)
     ));
 
     let scan = serde_json::from_slice::<Value>(
@@ -1009,9 +1008,7 @@ fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|source| source["path"]
-            .as_str()
-            .unwrap()
+        .any(|source| Path::new(source["path"].as_str().unwrap())
             .ends_with("project/service/.codex/config.toml")));
 
     let output = fixture.run_in(&child, &["readonly", "--agent", "codex", "--yes"]);
@@ -1031,7 +1028,7 @@ fn codex_approval_requests_go_back_to_the_user() {
     fs::write(&project_config, "approvals_reviewer = \"auto_review\"\n").unwrap();
     let original = format!(
         "approvals_reviewer = \"guardian_subagent\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        fixture.project.display()
+        escaped(&fixture.project)
     );
     fixture.write_codex(&original);
 
@@ -1070,7 +1067,7 @@ fn codex_other_trusted_projects_that_loosen_settings_block_pass() {
     let config = other.join(".codex/config.toml");
     fixture.write_codex(&format!(
         "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        other.display()
+        escaped(&other)
     ));
 
     // Settings that loosen nothing are not worth a warning.
@@ -1132,7 +1129,7 @@ fn codex_worktrees_of_a_trusted_project_are_checked() {
     fs::write(&config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
     fixture.write_codex(&format!(
         "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        main.display()
+        escaped(main)
     ));
 
     // Restricted from the main checkout, the worktree is named.
@@ -1166,7 +1163,7 @@ fn codex_trust_on_a_subdirectory_of_a_git_root_does_not_load_its_layer() {
     .unwrap();
     fixture.write_codex(&format!(
         "sandbox_mode = \"read-only\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        child.display()
+        escaped(&child)
     ));
     let scan = serde_json::from_slice::<Value>(
         &fixture.run_in(&child, &["scan", "--all", "--json"]).stdout,
@@ -1748,7 +1745,7 @@ fn gemini_project_settings_require_folder_trust() {
         fixture.gemini_trusted_folders(),
         format!(
             "// Gemini allows comments here\n{{\"{}\": \"TRUST_FOLDER\"}}",
-            fixture.project.display()
+            escaped(&fixture.project)
         ),
     )
     .unwrap();
