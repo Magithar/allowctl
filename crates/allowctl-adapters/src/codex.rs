@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use allowctl_core::discovery::{
-    git_root, managed_preference_profiles, push_unique_source, DiscoveryContext,
+    git_root, linked_worktrees, main_worktree, managed_preference_profiles, push_unique_source,
+    DiscoveryContext,
 };
 use allowctl_core::fsutil;
 use allowctl_core::models::Needle;
@@ -61,6 +62,9 @@ impl AgentAdapter for CodexAdapter {
         plan_codex(ctx, scan, profile, selection)
     }
 }
+
+/// Describes a trusted project whose settings allowctl did not load.
+const OTHER_PROJECT: &str = "Codex settings in trusted project";
 
 fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
     let user_path = ctx.codex_user_config();
@@ -216,6 +220,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
     let mut has_shell_env_policy = false;
     let mut has_network = false;
     let mut effective_approval: Option<(String, u16, PathBuf)> = None;
+    let mut effective_reviewer: Option<(String, u16, PathBuf)> = None;
     let mut effective_sandbox: Option<(String, u16, PathBuf)> = None;
     let mut effective_network: Option<(bool, u16, PathBuf)> = None;
     let mut effective_permissions: Option<(String, u16, PathBuf)> = None;
@@ -245,6 +250,25 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                 .is_none_or(|(_, precedence, _)| source.precedence >= *precedence)
             {
                 effective_approval =
+                    Some((raw.to_string(), source.precedence, source.path.clone()));
+            }
+        }
+
+        if let Some(raw) = table.get("approvals_reviewer").and_then(Value::as_str) {
+            if raw != "user" {
+                permissions.push(codex_rule(
+                    source,
+                    "approvals_reviewer",
+                    "approvals_reviewer",
+                    raw,
+                    reviewer_risk(),
+                ));
+            }
+            if effective_reviewer
+                .as_ref()
+                .is_none_or(|(_, precedence, _)| source.precedence >= *precedence)
+            {
+                effective_reviewer =
                     Some((raw.to_string(), source.precedence, source.path.clone()));
             }
         }
@@ -583,6 +607,7 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
     }
 
     collect_profiles(ctx, &mut permissions, &mut layer_unknowns);
+    other_trusted_projects(ctx, &trusted, &mut layer_unknowns);
     unknown_access.extend(layer_unknowns);
 
     for dir in &rule_dirs {
@@ -637,6 +662,10 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                 ));
             }
         }
+    }
+    if let Some((value, _, path)) = &effective_reviewer {
+        settings.insert("approvals_reviewer".to_string(), value.clone());
+        setting_sources.insert("approvals_reviewer".to_string(), path.clone());
     }
     match &effective_sandbox {
         Some((value, _, path)) => {
@@ -896,87 +925,7 @@ fn collect_profiles(
                     continue;
                 }
             };
-        let mut grants: Vec<(String, RiskAssessment)> = Vec::new();
-        if let Some(mode) = table.get("approval_policy").and_then(Value::as_str) {
-            if mode != "on-request" {
-                grants.push((
-                    format!("approval_policy {mode}"),
-                    classify_approval_policy(mode),
-                ));
-            }
-        }
-        if let Some(mode) = table.get("sandbox_mode").and_then(Value::as_str) {
-            if mode != "read-only" {
-                grants.push((format!("sandbox_mode {mode}"), classify_sandbox_mode(mode)));
-            }
-        }
-        if let Some(profile) = table.get("default_permissions").and_then(Value::as_str) {
-            let mode = permissions_profile_sandbox(profile);
-            if mode != "read-only" {
-                grants.push((
-                    format!("default_permissions {profile}"),
-                    classify_sandbox_mode(&mode),
-                ));
-            }
-        }
-        if table
-            .get("sandbox_workspace_write")
-            .and_then(Value::as_table)
-            .and_then(|sandbox| sandbox.get("network_access"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            grants.push((
-                "network_access true".to_string(),
-                RiskAssessment::new(
-                    RiskLevel::High,
-                    RiskCategory::NetworkEgress,
-                    "profile enables sandbox network access",
-                ),
-            ));
-        }
-        if let Some(mode) =
-            web_search_mode(&table).filter(|mode| matches!(mode.as_str(), "live" | "indexed"))
-        {
-            grants.push((
-                format!("web_search {mode}"),
-                RiskAssessment::new(
-                    RiskLevel::High,
-                    RiskCategory::NetworkEgress,
-                    "profile enables external web search",
-                ),
-            ));
-        }
-        if let Some(servers) = table.get("mcp_servers").and_then(Value::as_table) {
-            for (server, config) in servers {
-                let enabled = config
-                    .as_table()
-                    .and_then(|config| config.get("enabled"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                if enabled {
-                    grants.push((
-                        format!("mcp_server {}", redact::text(server)),
-                        RiskAssessment::new(
-                            RiskLevel::High,
-                            RiskCategory::McpServer,
-                            "profile enables an MCP server",
-                        ),
-                    ));
-                }
-            }
-        }
-        if table.get("hooks").is_some() {
-            grants.push((
-                "hooks".to_string(),
-                RiskAssessment::new(
-                    RiskLevel::High,
-                    RiskCategory::Other,
-                    "profile configures hooks",
-                ),
-            ));
-        }
-        for (setting, risk) in grants {
+        for (setting, risk) in looser_settings(&table) {
             let mut rule = PermissionRule::new(
                 AgentId::Codex,
                 Effect::Allow,
@@ -992,6 +941,156 @@ fn collect_profiles(
             // Configured but inactive unless Codex is launched with --profile.
             rule.effective = false;
             permissions.push(rule);
+        }
+    }
+}
+
+/// Settings in a layer that would loosen a restricted Codex.
+fn looser_settings(table: &toml::map::Map<String, Value>) -> Vec<(String, RiskAssessment)> {
+    let mut grants: Vec<(String, RiskAssessment)> = Vec::new();
+    if let Some(mode) = table.get("approval_policy").and_then(Value::as_str) {
+        if mode != "on-request" {
+            grants.push((
+                format!("approval_policy {mode}"),
+                classify_approval_policy(mode),
+            ));
+        }
+    }
+    if let Some(reviewer) = table.get("approvals_reviewer").and_then(Value::as_str) {
+        if reviewer != "user" {
+            grants.push((format!("approvals_reviewer {reviewer}"), reviewer_risk()));
+        }
+    }
+    if let Some(mode) = table.get("sandbox_mode").and_then(Value::as_str) {
+        if mode != "read-only" {
+            grants.push((format!("sandbox_mode {mode}"), classify_sandbox_mode(mode)));
+        }
+    }
+    if let Some(profile) = table.get("default_permissions").and_then(Value::as_str) {
+        let mode = permissions_profile_sandbox(profile);
+        if mode != "read-only" {
+            grants.push((
+                format!("default_permissions {profile}"),
+                classify_sandbox_mode(&mode),
+            ));
+        }
+    }
+    if table
+        .get("sandbox_workspace_write")
+        .and_then(Value::as_table)
+        .and_then(|sandbox| sandbox.get("network_access"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        grants.push((
+            "network_access true".to_string(),
+            RiskAssessment::new(
+                RiskLevel::High,
+                RiskCategory::NetworkEgress,
+                "it enables sandbox network access",
+            ),
+        ));
+    }
+    if let Some(mode) =
+        web_search_mode(table).filter(|mode| matches!(mode.as_str(), "live" | "indexed"))
+    {
+        grants.push((
+            format!("web_search {mode}"),
+            RiskAssessment::new(
+                RiskLevel::High,
+                RiskCategory::NetworkEgress,
+                "it enables external web search",
+            ),
+        ));
+    }
+    if let Some(servers) = table.get("mcp_servers").and_then(Value::as_table) {
+        for (server, config) in servers {
+            let enabled = config
+                .as_table()
+                .and_then(|config| config.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if enabled {
+                grants.push((
+                    format!("mcp_server {}", redact::text(server)),
+                    RiskAssessment::new(
+                        RiskLevel::High,
+                        RiskCategory::McpServer,
+                        "it enables an MCP server",
+                    ),
+                ));
+            }
+        }
+    }
+    if table.get("hooks").is_some() {
+        grants.push((
+            "hooks".to_string(),
+            RiskAssessment::new(RiskLevel::High, RiskCategory::Other, "it configures hooks"),
+        ));
+    }
+    grants
+}
+
+/// Codex can send approval requests to a model instead of the user.
+fn reviewer_risk() -> RiskAssessment {
+    RiskAssessment::new(
+        RiskLevel::High,
+        RiskCategory::TrustBypass,
+        "a model, not the user, answers Codex approval requests",
+    )
+}
+
+/// `readonly` keeps projects trusted, and Codex layers a trusted project's own
+/// settings over the user's. Those in other folders are neither loaded nor
+/// edited here, so name the ones that would loosen the restrictions.
+fn other_trusted_projects(
+    ctx: &DiscoveryContext,
+    trusted: &BTreeMap<String, String>,
+    unknown_access: &mut Vec<UnknownAccess>,
+) {
+    let root = git_root(&ctx.cwd).unwrap_or_else(|| ctx.cwd.clone());
+    let projects: BTreeSet<PathBuf> = trusted
+        .iter()
+        .filter(|(_, level)| *level == "trusted")
+        .map(|(project, _)| PathBuf::from(project))
+        .flat_map(|project| {
+            let mut all = linked_worktrees(&project);
+            all.push(project);
+            all
+        })
+        .collect();
+    for project in projects {
+        let dir = project.join(".codex");
+        let path = dir.join("config.toml");
+        if !project.is_absolute()
+            || fsutil::same_file(&project, &root)
+            || fsutil::same_file(&path, &ctx.codex_user_config())
+        {
+            continue;
+        }
+        let looser = path.exists()
+            && match fsutil::read_to_string(&path).and_then(|content| parse_toml(&path, &content)) {
+                // `readonly` allows web search, and `off` stops trusting projects.
+                Ok(Value::Table(table)) => looser_settings(&table)
+                    .iter()
+                    .any(|(setting, _)| !setting.starts_with("web_search")),
+                _ => true,
+            };
+        let has_rules = std::fs::read_dir(dir.join("rules")).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "rules"))
+        });
+        if looser || has_rules {
+            unknown_access.push(
+                UnknownAccess::new(
+                    format!("{OTHER_PROJECT} {}", project.display()),
+                    Some(path),
+                    "Codex applies this project's own settings over yours; run allowctl in that folder too, or use the off profile, which stops trusting projects",
+                    RiskLevel::High,
+                )
+                .bypassing_policy(),
+            );
         }
     }
 }
@@ -1032,7 +1131,10 @@ fn project_layers(ctx: &DiscoveryContext, trusted: &BTreeMap<String, String>) ->
         .filter(|path| path.exists())
         .collect();
     paths.reverse();
-    if project_is_trusted(&root, trusted) {
+    // Codex trusts a linked worktree when it trusts the main checkout.
+    if project_is_trusted(&root, trusted)
+        || main_worktree(&root).is_some_and(|main| project_is_trusted(&main, trusted))
+    {
         ProjectLayers {
             loaded: paths,
             ignored: Vec::new(),
@@ -1109,6 +1211,7 @@ fn codex_rule(
 fn mark_codex_overrides(permissions: &mut [PermissionRule]) {
     for tool in [
         "approval_policy",
+        "approvals_reviewer",
         "sandbox_mode",
         "network_access",
         "trust_level",
@@ -1220,7 +1323,11 @@ fn plan_codex(
         });
     }
 
+    let stops_trusting = profile == Profile::Off && matches!(selection, Selection::All);
     for unknown in &scan.coverage.unknown_access {
+        if stops_trusting && unknown.description.starts_with(OTHER_PROJECT) {
+            continue;
+        }
         plan.skipped.push(SkippedAccess {
             description: unknown.description.clone(),
             source: unknown.source.clone(),
@@ -1262,6 +1369,20 @@ fn plan_codex(
             let approval = "on-request";
             if set_top_string(&mut item.doc, "approval_policy", approval)? {
                 summary.push(format!("set approval_policy = {approval}"));
+            }
+            // Codex asks the user unless a layer says otherwise.
+            if item.doc.contains_key("approvals_reviewer")
+                || (item.source.scope == Scope::User
+                    && scan.settings.contains_key("approvals_reviewer"))
+            {
+                if set_top_string(&mut item.doc, "approvals_reviewer", "user")? {
+                    summary.push("set approvals_reviewer = user".to_string());
+                }
+                checks.push(Check::TomlPathEquals {
+                    path: item.source.path.clone(),
+                    segments: vec!["approvals_reviewer".to_string()],
+                    expected: "user".to_string(),
+                });
             }
             if set_top_string(&mut item.doc, "sandbox_mode", "read-only")? {
                 summary.push("set sandbox_mode = read-only".to_string());
@@ -1315,6 +1436,7 @@ fn plan_codex(
                 } else if !matches!(
                     rule.pool.as_str(),
                     "approval_policy"
+                        | "approvals_reviewer"
                         | "sandbox_mode"
                         | "network_access"
                         | "writable_root"
@@ -1378,6 +1500,15 @@ fn apply_selected(
                 expected: "on-request".to_string(),
             });
             Ok(Some("set approval_policy = on-request".to_string()))
+        }
+        "approvals_reviewer" => {
+            set_top_string(&mut item.doc, "approvals_reviewer", "user")?;
+            checks.push(Check::TomlPathEquals {
+                path: item.source.path.clone(),
+                segments: vec!["approvals_reviewer".to_string()],
+                expected: "user".to_string(),
+            });
+            Ok(Some("set approvals_reviewer = user".to_string()))
         }
         "sandbox_mode" => {
             set_top_string(&mut item.doc, "sandbox_mode", "read-only")?;

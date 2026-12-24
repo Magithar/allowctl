@@ -975,6 +975,137 @@ fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
 }
 
 #[test]
+fn codex_approval_requests_go_back_to_the_user() {
+    let fixture = Fixture::new();
+    mark_git_root(&fixture.project);
+    let project_config = fixture.project.join(".codex/config.toml");
+    fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+    fs::write(&project_config, "approvals_reviewer = \"auto_review\"\n").unwrap();
+    let original = format!(
+        "approvals_reviewer = \"guardian_subagent\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        fixture.project.display()
+    );
+    fixture.write_codex(&original);
+
+    let shown = fixture.run(&["scan", "--agent", "codex"]);
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("Let an AI, not you"));
+
+    let output = fixture.run(&["readonly", "--agent", "codex", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    for path in [&project_config, &fixture.codex_config()] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("approvals_reviewer = \"user\""), "{text}");
+    }
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+
+    let locked = fs::read_to_string(fixture.codex_config()).unwrap();
+    fixture.write_codex(&locked.replace(
+        "approvals_reviewer = \"user\"",
+        "approvals_reviewer = \"auto_review\"",
+    ));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+    fixture.write_codex(&locked);
+    fixture.run(&["undo", "--yes"]);
+    assert_eq!(
+        fs::read_to_string(fixture.codex_config()).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn codex_other_trusted_projects_that_loosen_settings_block_pass() {
+    let fixture = Fixture::new();
+    mark_git_root(&fixture.project);
+    let other = fixture.project.parent().unwrap().join("other");
+    fs::create_dir_all(other.join(".codex")).unwrap();
+    mark_git_root(&other);
+    let config = other.join(".codex/config.toml");
+    fixture.write_codex(&format!(
+        "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        other.display()
+    ));
+
+    // Settings that loosen nothing are not worth a warning.
+    fs::write(&config, "model = \"x\"\n").unwrap();
+    let output = fixture.run(&["readonly", "--agent", "codex", "--yes"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+
+    for loose in [
+        "sandbox_mode = \"danger-full-access\"\n",
+        "approvals_reviewer = \"auto_review\"\n",
+        "[mcp_servers.x]\ncommand = \"x\"\n",
+        "not toml",
+    ] {
+        fs::write(&config, loose).unwrap();
+        let output = fixture.run(&["verify"]);
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        assert_eq!(output.status.code(), Some(2), "{loose}: {text}");
+        assert!(
+            text.contains("INCOMPLETE") && text.contains("has its own settings"),
+            "{text}"
+        );
+    }
+
+    // Restricting it from its own folder settles it.
+    fs::write(&config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
+    fixture.run_in(&other, &["readonly", "--agent", "codex", "--yes"]);
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+
+    // `off` stops trusting it.
+    fs::write(&config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
+    let output = fixture.run(&["off", "--agent", "codex", "--yes"]);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("PASS"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn codex_worktrees_of_a_trusted_project_are_checked() {
+    let fixture = Fixture::new();
+    let main = &fixture.project;
+    let worktree = main.parent().unwrap().join("worktree");
+    let link = main.join(".git/worktrees/worktree");
+    mark_git_root(main);
+    fs::create_dir_all(&link).unwrap();
+    fs::create_dir_all(worktree.join(".codex")).unwrap();
+    fs::write(link.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        link.join("gitdir"),
+        format!("{}/.git\n", worktree.display()),
+    )
+    .unwrap();
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", link.display()),
+    )
+    .unwrap();
+    let config = worktree.join(".codex/config.toml");
+    fs::write(&config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
+    fixture.write_codex(&format!(
+        "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        main.display()
+    ));
+
+    // Restricted from the main checkout, the worktree is named.
+    let output = fixture.run(&["readonly", "--agent", "codex", "--yes"]);
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(
+        text.contains("INCOMPLETE") && text.contains("worktree"),
+        "{text}"
+    );
+
+    // Restricted from the worktree, its own settings are changed.
+    fixture.run_in(&worktree, &["readonly", "--agent", "codex", "--yes"]);
+    assert!(fs::read_to_string(&config).unwrap().contains("read-only"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+    assert_eq!(
+        fixture.run_in(&worktree, &["verify"]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
 fn codex_trust_on_a_subdirectory_of_a_git_root_does_not_load_its_layer() {
     let fixture = Fixture::new();
     mark_git_root(&fixture.project);

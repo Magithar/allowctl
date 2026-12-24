@@ -243,6 +243,9 @@ fn describe(rule: &PermissionRule) -> String {
             }
             .to_string()
         }
+        "approvals_reviewer" => {
+            return "Let an AI, not you, answer its approval requests".to_string()
+        }
         "sandbox_mode" => {
             return match target {
                 Some("danger-full-access") => "Change anything on this computer (no sandbox)",
@@ -449,6 +452,14 @@ fn everyday(description: &str) -> String {
         Some((text, id)) if id.ends_with(']') => text,
         _ => description,
     };
+    if let Some(project) = text
+        .strip_prefix("Codex settings in trusted project ")
+        .and_then(|text| text.strip_suffix(" can act outside the applied policy"))
+    {
+        return format!(
+            "the project {project} has its own settings, which can undo this there. Run allowctl in that folder too, or use allowctl off"
+        );
+    }
     let plural = if text.starts_with("1 ") { "" } else { "s" };
     text.replace("(s)", plural)
         .replace(

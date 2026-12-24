@@ -30,6 +30,8 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 
 - `off` and `readonly` keep a stricter existing mode (Claude Code `plan` or `dontAsk`, Gemini CLI `plan`) instead of resetting it to `default`.
 - `off` and `readonly` deny Claude Code's `PowerShell` and `Workflow` tools as well as `Bash`; `off` also denies `Monitor`.
+- `off` and `readonly` send Codex approval requests back to the user when `approvals_reviewer` lets a model answer them.
+- `verify` never reports `PASS` when another trusted Codex project has settings that could undo the restrictions.
 - `verify` never reports `PASS` when Claude Code settings contain invalid values, an allow rule for an unrecognized tool, or a command that runs outside the permission system (`statusLine`, `awsAuthRefresh`, and similar).
 - Raw permission-rule text is never printed or persisted outside snapshots; output uses redacted summaries.
 - State, snapshots, and receipts are owner-only (`0700` directories, `0600` files). Symlinked configuration is never modified.

@@ -379,7 +379,7 @@ allowctl runs as the user, and the files it edits are owned by the user. Anythin
 ## Known limits (documented, not P0)
 
 - Server-managed policy without a local cache cannot be detected. It applies only to Team and Enterprise logins, and a fetched policy is cached and then detected. Windows registry policy (HKLM/HKCU) is not read; it is not applicable on this platform and is not yet reported on Windows.
-- `codex debug prompt-input` establishes how Codex interprets the configuration in the tested scenarios. It does not guarantee every filesystem or tool execution path. Model-driven `codex exec` has not been run.
+- `codex debug prompt-input` establishes how Codex interprets the configuration in the tested scenarios. It does not guarantee every filesystem or tool execution path. Model-driven `codex exec` had not been run at the time of this audit; see the README compatibility table for the later check on 0.172.0.
 - Medium items M2–M6 from pass 1 remain open: JSON key reordering, empty env vars, a misleading rollback message, unvalidated manifest paths, and `.mcp.json` over-reporting. None of them can produce a false PASS or a disclosure.
 
 ## Is a limited developer preview justified?
@@ -393,7 +393,7 @@ allowctl runs as the user, and the files it edits are owned by the user. Anythin
 
 Preview notes:
 
-- Codex enforcement is verified only through how Codex resolves its configuration. No model-driven `codex exec` session has been run.
+- Codex enforcement is verified only through how Codex resolves its configuration. No model-driven `codex exec` session had been run at the time of this audit.
 - The INCOMPLETE follow-up above may mean some fresh Claude installs never reach PASS.
 
 The next step is to establish the first committed baseline, then begin P1 in the agreed order: Gemini adapter, MCP inventory and management, npm packaging, Agent Skills, release automation.
