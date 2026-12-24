@@ -826,6 +826,18 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
                 Ok(format!("{} is absent", needle.label))
             }
         }
+        Check::OpencodePolicyDenies {
+            path,
+            action,
+            resource,
+        } => {
+            let text = fsutil::read_to_string(path).map_err(|error| error.to_string())?;
+            if allowctl_adapters::opencode::policy_denies(&text, action, resource)? {
+                Ok("the deny is in effect".to_string())
+            } else {
+                Err("the deny is missing, or a later entry lifts it".to_string())
+            }
+        }
         Check::TomlRuleContains {
             path,
             array_key,
@@ -906,6 +918,32 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
     }
 }
 
+fn opencode_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<PolicyViolation>) {
+    for rule in scan.grants() {
+        let dangerous = rule.pool == "mcp_server"
+            || is_shell_tool(&rule.tool)
+            || is_write_tool(&rule.tool)
+            || is_delegation_tool(&rule.tool)
+            || (profile == Profile::Off && is_network_tool(&rule.tool));
+        // A tool allowctl does not know, such as one from a plugin or an MCP server.
+        let unknown = rule.risk.level == RiskLevel::Unknown && rule.effect == Effect::Allow;
+        if dangerous || unknown {
+            violations.push(
+                PolicyViolation::new(
+                    AgentId::OpenCode,
+                    rule.risk.level.max(RiskLevel::High),
+                    format!(
+                        "{} permission remains: {} [{}] ({})",
+                        rule.effect, rule.display, rule.id, rule.scope
+                    ),
+                    Some(rule.source_path.clone()),
+                )
+                .controllable(rule.controllable && !unknown),
+            );
+        }
+    }
+}
+
 fn read_json(path: &Path) -> std::result::Result<serde_json::Value, String> {
     let content = fsutil::read_to_string(path).map_err(|error| error.to_string())?;
     serde_json::from_str(&content).map_err(|error| error.to_string())
@@ -949,6 +987,7 @@ pub fn policy_violations(report: &ScanReport, profile: Profile) -> Vec<PolicyVio
             AgentId::ClaudeCode => claude_violations(scan, profile, &mut violations),
             AgentId::Codex => codex_violations(scan, profile, &mut violations),
             AgentId::GeminiCli => gemini_violations(scan, profile, &mut violations),
+            AgentId::OpenCode => opencode_violations(scan, profile, &mut violations),
         }
         // Hooks, plugins, and unmodeled permission profiles act outside the files
         // allowctl edits, so a profile cannot be reported as fully in effect.

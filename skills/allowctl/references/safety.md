@@ -60,6 +60,8 @@ control. It is not necessarily a bug. Common sources:
   permission profiles, managed configuration, and per-profile config that is only
   active at launch. Approval policy and sandbox settings reduce access but are not a
   kernel sandbox.
+- **OpenCode:** plugins, custom tools, version 1.x, managed preferences, and
+  organization policy.
 - **Gemini CLI:** trusted folders, admin policy, extensions, hooks, custom tool
   commands, conditional policy rules, and the dynamic behavior of allowed tools.
   Workspace policy files are not loaded by Gemini itself, so the user-level

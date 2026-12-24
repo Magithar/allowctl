@@ -193,7 +193,7 @@ fn dispatch(method: &str, params: &Value) -> std::result::Result<Value, RpcError
 fn tools() -> Value {
     let agent = json!({
         "type": "string",
-        "enum": ["all", "claude", "codex", "gemini"],
+        "enum": ["all", "claude", "codex", "gemini", "opencode"],
         "description": "Which agent, or all installed supported agents.",
     });
     let profile = json!({

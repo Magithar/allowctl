@@ -64,7 +64,7 @@ pub fn print_scan(report: &ScanReport) {
         say!();
     }
     if report.installed_agents().next().is_none() {
-        say!("allowctl found no Claude Code, Codex, or Gemini CLI settings, so there is nothing to restrict.\n");
+        say!("allowctl found no Claude Code, Codex, Gemini CLI, or OpenCode settings, so there is nothing to restrict.\n");
     }
     if any_high {
         say!("! can do real damage if something goes wrong.");
@@ -203,7 +203,7 @@ fn mode_ability(scan: &AgentScan) -> Option<(&'static str, RiskLevel)> {
     let key = match scan.agent {
         AgentId::ClaudeCode => "defaultMode",
         AgentId::GeminiCli => "defaultApprovalMode",
-        AgentId::Codex => return None,
+        AgentId::Codex | AgentId::OpenCode => return None,
     };
     match scan.settings.get(key)?.as_str() {
         "default" | "plan" | "dontAsk" => None,
@@ -266,6 +266,12 @@ fn describe(rule: &PermissionRule) -> String {
         }
         _ => {}
     }
+    if rule.tool == "external_directory" {
+        return match target {
+            None => "Read files outside the project".to_string(),
+            Some(path) => format!("Read files in {}", folder(path)),
+        };
+    }
     match rule.risk.category {
         RiskCategory::FileWrite => match target {
             None => "Change files".to_string(),
@@ -320,6 +326,14 @@ fn inner(display: &str) -> Option<&str> {
     display.split_once('(')?.1.strip_suffix(')')
 }
 
+/// `A`, `A and B`, or `A, B, and C`.
+pub fn and(names: &[&str]) -> String {
+    match names {
+        [rest @ .., last] if rest.len() > 1 => format!("{}, and {last}", rest.join(", ")),
+        _ => names.join(" and "),
+    }
+}
+
 fn list(names: &[String]) -> String {
     if names.len() <= MAX_NAMES {
         return names.join(", ");
@@ -367,7 +381,7 @@ pub fn changes(prepared: &PreparedPlan) -> Vec<String> {
     }
     groups
         .into_iter()
-        .map(|(effect, names)| format!("{}: {effect}", names.join(" and ")))
+        .map(|(effect, names)| format!("{}: {effect}", and(&names)))
         .collect()
 }
 
@@ -427,5 +441,9 @@ fn everyday(description: &str) -> String {
     };
     let plural = if text.starts_with("1 ") { "" } else { "s" };
     text.replace("(s)", plural)
+        .replace(
+            "OpenCode 1.x can act outside the applied policy",
+            "if you still use version 1.x, a project's settings can undo this",
+        )
         .replace("can act outside the applied policy", "can still run")
 }

@@ -16,16 +16,24 @@ pub enum AgentId {
     ClaudeCode,
     Codex,
     GeminiCli,
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 impl AgentId {
-    pub const ALL: [AgentId; 3] = [AgentId::ClaudeCode, AgentId::Codex, AgentId::GeminiCli];
+    pub const ALL: [AgentId; 4] = [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::GeminiCli,
+        AgentId::OpenCode,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             AgentId::ClaudeCode => "claude_code",
             AgentId::Codex => "codex",
             AgentId::GeminiCli => "gemini_cli",
+            AgentId::OpenCode => "opencode",
         }
     }
 
@@ -34,6 +42,7 @@ impl AgentId {
             AgentId::ClaudeCode => "Claude Code",
             AgentId::Codex => "OpenAI Codex",
             AgentId::GeminiCli => "Gemini CLI",
+            AgentId::OpenCode => "OpenCode",
         }
     }
 
@@ -42,6 +51,7 @@ impl AgentId {
             AgentId::ClaudeCode => "claude",
             AgentId::Codex => "codex",
             AgentId::GeminiCli => "gemini",
+            AgentId::OpenCode => "opencode",
         }
     }
 
@@ -64,8 +74,9 @@ impl FromStr for AgentId {
             "claude" | "claude-code" | "claudecode" => Ok(AgentId::ClaudeCode),
             "codex" | "openai-codex" | "openai" => Ok(AgentId::Codex),
             "gemini" | "gemini-cli" | "geminicli" => Ok(AgentId::GeminiCli),
+            "opencode" | "open-code" => Ok(AgentId::OpenCode),
             other => Err(format!(
-                "unknown agent '{other}' (expected claude, codex, or gemini)"
+                "unknown agent '{other}' (expected claude, codex, gemini, or opencode)"
             )),
         }
     }
@@ -721,6 +732,12 @@ pub enum Check {
         #[serde(default)]
         priority: Option<i64>,
     },
+    /// A deny in an OpenCode file's `policies` that no later entry lifts.
+    OpencodePolicyDenies {
+        path: PathBuf,
+        action: String,
+        resource: Needle,
+    },
 }
 
 impl Check {
@@ -732,7 +749,8 @@ impl Check {
             | Check::TomlValueEquals { path, .. }
             | Check::TomlPathEquals { path, .. }
             | Check::TomlArrayExcludes { path, .. }
-            | Check::TomlRuleContains { path, .. } => path,
+            | Check::TomlRuleContains { path, .. }
+            | Check::OpencodePolicyDenies { path, .. } => path,
         }
     }
 
@@ -776,6 +794,15 @@ impl Check {
                 path.display(),
                 redacted_segments(segments),
                 needle.label
+            ),
+            Check::OpencodePolicyDenies {
+                path,
+                action,
+                resource,
+            } => format!(
+                "{} policies deny {action} {}",
+                path.display(),
+                resource.label
             ),
             Check::TomlRuleContains {
                 path,

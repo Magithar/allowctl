@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use allowctl_adapters::codex::connect_server;
+use allowctl_adapters::{codex, opencode};
 use allowctl_core::discovery::DiscoveryContext;
 use allowctl_core::fsutil;
 use allowctl_core::models::{AgentId, Effect};
@@ -20,6 +20,8 @@ const LOCATION_VARIABLES: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "GEMINI_CLI_HOME",
+    "OPENCODE_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
 ];
 
 enum Outcome {
@@ -38,7 +40,7 @@ pub fn run(
 ) -> Result<bool> {
     if agent == Some(AgentId::GeminiCli) {
         return Err(Error::policy(
-            "setup supports Claude Code and Codex, not Gemini CLI yet",
+            "setup supports Claude Code, Codex, and OpenCode, not Gemini CLI yet",
         ));
     }
     let program =
@@ -55,6 +57,7 @@ pub fn run(
     let agents: Vec<AgentId> = [
         (AgentId::ClaudeCode, &ctx.claude_dir),
         (AgentId::Codex, &ctx.codex_home),
+        (AgentId::OpenCode, &ctx.opencode_dir),
     ]
     .into_iter()
     .filter(|(id, dir)| agent == Some(*id) || (agent.is_none() && dir.is_dir()))
@@ -62,7 +65,7 @@ pub fn run(
     .collect();
     if agents.is_empty() {
         return Err(Error::not_found(
-            "allowctl found no Claude Code or Codex settings on this computer",
+            "allowctl found no Claude Code, Codex, or OpenCode settings on this computer",
         ));
     }
 
@@ -70,7 +73,7 @@ pub fn run(
     if !crate::confirm(
         &format!(
             "Connect allowctl to {}, so you can ask for changes there and approve them with a click?",
-            names.join(" and ")
+            crate::plain::and(&names)
         ),
         yes,
     )? {
@@ -83,6 +86,7 @@ pub fn run(
         // One agent failing must not hide what happened to the other.
         let outcome = match agent {
             AgentId::ClaudeCode => connect_claude(ctx, program),
+            AgentId::OpenCode => connect_opencode(ctx, store, program),
             _ => connect_codex(ctx, store, program),
         }
         .unwrap_or_else(|error| Outcome::NotConnected(error.to_string()));
@@ -209,13 +213,7 @@ fn claude(args: &[&str]) -> Result<()> {
 
 fn connect_codex(ctx: &DiscoveryContext, store: &Store, program: &str) -> Result<Outcome> {
     let path = ctx.codex_user_config();
-    // Editing a file that a restore still has to undo would block that restore.
-    if store
-        .unrestored_snapshots()?
-        .iter()
-        .flat_map(|snapshot| &snapshot.files)
-        .any(|file| fsutil::same_file(&file.path, &path))
-    {
+    if awaits_restore(store, &path)? {
         return Ok(restricted());
     }
     let variables: Vec<&str> = LOCATION_VARIABLES
@@ -224,7 +222,32 @@ fn connect_codex(ctx: &DiscoveryContext, store: &Store, program: &str) -> Result
         .filter(|name| std::env::var_os(name).is_some())
         .collect();
     let before = fsutil::read_optional_string(&path)?.unwrap_or_default();
-    let after = connect_server(&path, &before, program, &variables)?;
+    let after = codex::connect_server(&path, &before, program, &variables)?;
+    if after == before {
+        return Ok(Outcome::AlreadyConnected);
+    }
+    write_config(&path, &after)?;
+    Ok(Outcome::Connected)
+}
+
+/// Editing a file that a restore still has to undo would block that restore.
+fn awaits_restore(store: &Store, path: &Path) -> Result<bool> {
+    Ok(store
+        .unrestored_snapshots()?
+        .iter()
+        .flat_map(|snapshot| &snapshot.files)
+        .any(|file| fsutil::same_file(&file.path, path)))
+}
+
+fn connect_opencode(ctx: &DiscoveryContext, store: &Store, program: &str) -> Result<Outcome> {
+    let path = opencode::config_file(ctx);
+    if awaits_restore(store, &path)? {
+        return Ok(restricted());
+    }
+    let before = fsutil::read_optional_string(&path)?.unwrap_or_default();
+    let Some(after) = opencode::connect_server(&path, &before, program)? else {
+        return Ok(restricted());
+    };
     if after == before {
         return Ok(Outcome::AlreadyConnected);
     }

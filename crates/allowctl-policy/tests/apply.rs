@@ -47,6 +47,8 @@ impl Fixture {
             claude_managed_dir: Some(temp.path().join("system/claude")),
             managed_preferences_dir: Some(temp.path().join("system/preferences")),
             codex_system_dir: Some(temp.path().join("system/codex")),
+            opencode_dir: home.join(".config/opencode"),
+            opencode_system_dir: Some(temp.path().join("system/opencode")),
             user_name: Some("dev".to_string()),
             home,
             cwd,
