@@ -34,7 +34,7 @@ allowctl --version
 If it is missing, offer the install options and stop:
 
 ```sh
-npm install --global allowctl   # once published to npm
+npm install --global allowctl
 # or, with Rust 1.85 or newer
 cargo install --locked --git https://github.com/Magithar/allowctl allowctl
 # or, inside this repository

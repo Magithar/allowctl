@@ -1,6 +1,6 @@
 # allowctl npm package
 
-Install the `allowctl` binary with npm. The package is not published yet; until the first release, [install from source](https://github.com/Magithar/allowctl#install).
+Install the `allowctl` binary with npm. See the [allowctl README](https://github.com/Magithar/allowctl#readme) for what it does and your first run.
 
 ```sh
 npm install --global allowctl
