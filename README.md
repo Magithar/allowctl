@@ -42,11 +42,13 @@ It runs only on your computer and needs no account or token. Ready? [Install it]
 
 ## Install
 
-`allowctl` is not on npm yet, so for now you need [Rust](https://rustup.rs) 1.85 or newer. Open a terminal and run:
+You need [Node.js](https://nodejs.org) 18 or newer. Open a terminal and run:
 
 ```sh
-cargo install --locked --git https://github.com/Magithar/allowctl allowctl
+npm install --global allowctl
 ```
+
+No Node.js? See [more ways to install](#more-ways-to-install).
 
 If you later see `command not found`, see [Something not working?](#something-not-working)
 
@@ -190,7 +192,7 @@ More in [state and safety](docs/reference.md#state-and-safety) and the [threat m
 
 ## Something not working?
 
-**`command not found: allowctl`**: your terminal doesn't know where Cargo installs programs. Run this once, then try again (on Linux, use `~/.bashrc` instead of `~/.zshrc`):
+**`command not found: allowctl`**: if you installed with npm, open a new terminal and try again. If you installed with Cargo, your terminal doesn't know where Cargo installs programs. Run this once, then try again (on Linux, use `~/.bashrc` instead of `~/.zshrc`):
 
 ```sh
 echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
@@ -229,17 +231,15 @@ It runs on macOS and Linux. [Windows support](docs/reference.md#platforms) is ex
 
 ## More ways to install
 
-**npm** (Node.js 18 or newer), once the first release is published:
+**Try it without installing** (Node.js 18 or newer):
 
 ```sh
-npm install --global allowctl
-# or
 npx allowctl scan --all
 ```
 
-This picks a prebuilt binary for macOS, Linux, or Windows on x64 or arm64. See [packages/npm/README.md](packages/npm/README.md) for supported platforms and offline options.
+Like `npm install`, this picks a prebuilt binary for macOS, Linux, or Windows on x64 or arm64. See [packages/npm/README.md](packages/npm/README.md) for supported platforms and offline options.
 
-**Download**, once the first release is published: get an archive for your platform from [GitHub Releases](https://github.com/Magithar/allowctl/releases) and check it against `SHA256SUMS`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
+**Download:** get an archive for your platform from [GitHub Releases](https://github.com/Magithar/allowctl/releases) and check it against `SHA256SUMS`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
 
 <details>
 <summary>macOS says Apple cannot verify the downloaded file</summary>
@@ -251,6 +251,12 @@ xattr -d com.apple.quarantine ./allowctl
 ```
 
 </details>
+
+**From source**, with [Rust](https://rustup.rs) 1.85 or newer:
+
+```sh
+cargo install --locked --git https://github.com/Magithar/allowctl allowctl
+```
 
 **From a checkout** of this repository:
 
