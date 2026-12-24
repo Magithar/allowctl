@@ -16,12 +16,18 @@ First public developer preview. Claude Code and OpenAI Codex are supported; Gemi
 - `restore`: returns configuration to a snapshot and refuses to overwrite unrelated edits unless `--force` is given. Without `--snapshot` it undoes the latest change, and repeating it undoes earlier ones.
 - `mcp`: MCP server inventory with enabled, disabled, and blocked status.
 - Detection of unsupported agents (Cursor, GitHub Copilot CLI, Grok Build, Windsurf, opencode, and others) by their configuration location. `scan`, `status`, and `verify` name them and state that their permissions were not checked; JSON output lists them under `unsupported_agents`. Their files are never read or modified.
+- `allowctl` on its own shows what your agents can do and offers to make them read-only.
+- `setup` connects allowctl to Claude Code and Codex in one step.
+- Plain-English output by default; `--details` prints every rule, path, and check. `--json` is unchanged.
+- `off` and `readonly` cover every installed supported agent when no target is given.
+- `serve`: a local MCP server that lets Claude Code and Codex scan, preview, restrict, and verify. Restricting needs the user's approval in the agent and must match a preview. It cannot restore access.
 - `completions` for bash, zsh, fish, PowerShell, and Elvish.
 - npm package `allowctl` with prebuilt binaries for macOS, Linux, and Windows (experimental) on x64 and arm64. Linux binaries are statically linked.
 - Agent Skill in `skills/allowctl/` for read-only-by-default permission audits.
 
 ### Security
 
+- `off` and `readonly` keep a stricter existing mode (Claude Code `plan` or `dontAsk`, Gemini CLI `plan`) instead of resetting it to `default`.
 - `off` and `readonly` deny Claude Code's `PowerShell` and `Workflow` tools as well as `Bash`; `off` also denies `Monitor`.
 - `verify` never reports `PASS` when Claude Code settings contain invalid values, an allow rule for an unrecognized tool, or a command that runs outside the permission system (`statusLine`, `awsAuthRefresh`, and similar).
 - Raw permission-rule text is never printed or persisted outside snapshots; output uses redacted summaries.

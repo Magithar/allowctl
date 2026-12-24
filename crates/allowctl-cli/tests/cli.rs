@@ -214,7 +214,7 @@ fn dry_run_proposes_edits_without_touching_configuration() {
     let claude_before = fs::read(fixture.claude_settings()).unwrap();
     let codex_before = fs::read(fixture.codex_config()).unwrap();
 
-    let output = fixture.run_ok(&["off", "--all", "--dry-run"]);
+    let output = fixture.run_ok(&["off", "--all", "--dry-run", "--details"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Dry run only"));
     assert!(stdout.contains("remove allow rule Bash(ls:*)"));
@@ -232,7 +232,7 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     let claude_before = fs::read(fixture.claude_settings()).unwrap();
     let codex_before = fs::read(fixture.codex_config()).unwrap();
 
-    let output = fixture.run_ok(&["off", "--all", "--yes"]);
+    let output = fixture.run_ok(&["off", "--all", "--yes", "--details"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The enabled plugin can act outside the permission arrays.
     assert!(stdout.contains("INCOMPLETE"));
@@ -307,19 +307,19 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
         0o600
     );
 
-    let verify = fixture.run(&["verify"]);
+    let verify = fixture.run(&["verify", "--details"]);
     assert_eq!(verify.status.code(), Some(2));
     let verify_stdout = String::from_utf8_lossy(&verify.stdout);
     assert!(verify_stdout.contains("INCOMPLETE"));
     assert!(verify_stdout.contains("plugin"));
 
-    let restore = fixture.run_ok(&["restore", "--yes"]);
+    let restore = fixture.run_ok(&["restore", "--yes", "--details"]);
     let restore_stdout = String::from_utf8_lossy(&restore.stdout);
     assert!(restore_stdout.contains("Restored snapshot"));
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_before);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_before);
 
-    let verify_after_restore = fixture.run(&["verify"]);
+    let verify_after_restore = fixture.run(&["verify", "--details"]);
     assert_eq!(verify_after_restore.status.code(), Some(2));
     let verify_stderr = String::from_utf8_lossy(&verify_after_restore.stdout);
     assert!(verify_stderr.contains("FAIL"));
@@ -718,19 +718,19 @@ fn reapplying_the_same_profile_is_idempotent() {
     let fixture = Fixture::new();
     fixture.write_claude(CLAUDE_DEMO);
     fixture.write_codex(&codex_demo(&fixture.project));
-    fixture.run_ok(&["off", "--all", "--yes"]);
+    fixture.run_ok(&["off", "--all", "--yes", "--details"]);
     let claude = fs::read(fixture.claude_settings()).unwrap();
     let codex = fs::read(fixture.codex_config()).unwrap();
     let snapshots = fixture.snapshots().len();
 
-    let output = fixture.run_ok(&["off", "--all", "--yes"]);
+    let output = fixture.run_ok(&["off", "--all", "--yes", "--details"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Already compliant"));
     assert!(stdout.contains("INCOMPLETE"));
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex);
     assert_eq!(fixture.snapshots().len(), snapshots);
-    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+    assert_eq!(fixture.run(&["verify", "--details"]).status.code(), Some(2));
 }
 
 #[test]
@@ -1010,11 +1010,11 @@ fn codex_exec_policy_rules_are_reported_as_residual_access() {
     )
     .unwrap();
 
-    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
+    let output = fixture.run_ok(&["off", "--agent", "codex", "--yes", "--details"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("INCOMPLETE"));
     assert!(stdout.contains("default.rules"));
-    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+    assert_eq!(fixture.run(&["verify", "--details"]).status.code(), Some(2));
 }
 
 #[test]
@@ -1748,13 +1748,13 @@ fn unsupported_agents_are_reported_but_never_read_or_modified() {
     // Only the location is reported, never the agent's own rules.
     assert!(!scan.to_string().contains("Shell(rm)"));
 
-    let human = fixture.run_ok(&["scan"]);
+    let human = fixture.run_ok(&["scan", "--details"]);
     let human = String::from_utf8_lossy(&human.stdout);
     assert!(human.contains("Other agents found (not supported"));
     assert!(human.contains("Cursor"));
     assert!(human.contains("2 unsupported agent(s) found"));
 
-    let status = fixture.run_ok(&["status"]);
+    let status = fixture.run_ok(&["status", "--details"]);
     let status = String::from_utf8_lossy(&status.stdout);
     assert!(status.contains("permissions were not checked: Cursor, Grok Build."));
 
@@ -1762,8 +1762,8 @@ fn unsupported_agents_are_reported_but_never_read_or_modified() {
     let claude_only = fixture.json(&["scan", "--agent", "claude", "--json"]);
     assert_eq!(claude_only["unsupported_agents"], serde_json::json!([]));
 
-    fixture.run(&["off", "--all", "--yes"]);
-    let verify = fixture.run(&["verify"]);
+    fixture.run(&["off", "--all", "--yes", "--details"]);
+    let verify = fixture.run(&["verify", "--details"]);
     let verify_human = String::from_utf8_lossy(&verify.stdout);
     assert!(
         verify_human.contains("Not checked (unsupported): Cursor, Grok Build"),

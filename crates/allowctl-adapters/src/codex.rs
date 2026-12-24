@@ -1597,6 +1597,72 @@ fn set_plugin_enabled(doc: &mut DocumentMut, name: &str, expected: bool) -> Resu
     Ok(true)
 }
 
+/// `content` with `allowctl serve` registered as an MCP server whose `restrict`
+/// tool always asks. Unchanged when that is already the case.
+pub fn connect_server(
+    path: &PathBuf,
+    content: &str,
+    command: &str,
+    variables: &[&str],
+) -> Result<String> {
+    let mut doc: DocumentMut = content
+        .parse()
+        .map_err(|error| Error::policy(format!("{} is invalid TOML: {error}", path.display())))?;
+    let servers = ensure_table(&mut doc, "mcp_servers")?;
+    servers.set_implicit(true);
+    let server = child_table(servers, "allowctl")?;
+    if item_str(server.get("command")) != Some(command) {
+        server["command"] = value(command);
+    }
+    let args = |item: Option<&Item>| {
+        item.and_then(Item::as_array).is_some_and(|args| {
+            args.len() == 1 && args.get(0).and_then(TomlItemValue::as_str) == Some("serve")
+        })
+    };
+    if !args(server.get("args")) {
+        server["args"] = value(toml_edit::Array::from_iter(["serve"]));
+    }
+    if item_bool(server.get("enabled")) == Some(false) {
+        server.remove("enabled");
+    }
+    if !variables.is_empty() {
+        if server.get("env_vars").is_none() {
+            server["env_vars"] = value(toml_edit::Array::new());
+        }
+        let names = server["env_vars"]
+            .as_array_mut()
+            .ok_or_else(|| Error::policy("mcp_servers.allowctl.env_vars is not an array"))?;
+        for name in variables {
+            if !names.iter().any(|item| item.as_str() == Some(name)) {
+                names.push(*name);
+            }
+        }
+    }
+    let tools = child_table(server, "tools")?;
+    tools.set_implicit(true);
+    let restrict = child_table(tools, "restrict")?;
+    if item_str(restrict.get("approval_mode")) != Some("prompt") {
+        restrict["approval_mode"] = value("prompt");
+    }
+    let after = doc.to_string();
+    validate_document(path, &after)?;
+    Ok(after)
+}
+
+fn child_table<'a>(parent: &'a mut Table, key: &str) -> Result<&'a mut Table> {
+    if parent.get(key).is_none() {
+        parent[key] = Item::Table(Table::new());
+    }
+    parent
+        .get_mut(key)
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| {
+            Error::policy(format!(
+                "the Codex setting `{key}` is not written as a [table]; add allowctl by hand"
+            ))
+        })
+}
+
 fn ensure_table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut Table> {
     if doc.get(key).is_none() {
         doc[key] = Item::Table(Table::new());

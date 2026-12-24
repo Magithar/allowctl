@@ -1368,14 +1368,23 @@ fn plan_claude(
         }
     }
 
+    let mut user_mode = "default".to_string();
     if let Some((policy_value, summary)) = changes.get_mut(&policy_path) {
+        // `plan` and `dontAsk` are stricter than `default`; never loosen them.
+        if let Some(mode) = policy_value
+            .pointer("/permissions/defaultMode")
+            .and_then(Value::as_str)
+            .filter(|mode| is_restrictive_mode(mode))
+        {
+            user_mode = mode.to_string();
+        }
         for deny in &deny_rules {
             if ensure_array_contains(policy_value, "/permissions/deny", deny)? {
                 summary.push(format!("add deny rule {}", rule_label(deny)));
             }
         }
         if set_default_mode
-            && set_object_string(policy_value, "/permissions/defaultMode", "default")?
+            && set_object_string(policy_value, "/permissions/defaultMode", &user_mode)?
         {
             summary.push("set permissions.defaultMode to default".to_string());
         }
@@ -1476,7 +1485,11 @@ fn plan_claude(
         plan.checks.push(Check::JsonValueEquals {
             path: path.clone(),
             pointer: "/permissions/defaultMode".to_string(),
-            expected: json!("default"),
+            expected: json!(if path == &policy_path {
+                user_mode.as_str()
+            } else {
+                "default"
+            }),
         });
     }
     if set_disable_bypass {

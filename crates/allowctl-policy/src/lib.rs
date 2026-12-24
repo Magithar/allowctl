@@ -174,6 +174,39 @@ pub fn build_plan(
     })
 }
 
+/// Whether the plan would drop a deny rule from allowctl's Gemini policy file.
+/// That file is rewritten for each profile, so `readonly` after `off` gives
+/// network tools back. The other edits only add denials.
+pub fn drops_denials(ctx: &DiscoveryContext, prepared: &PreparedPlan) -> bool {
+    let policy = ctx.gemini_policy_file();
+    let denials = |content: &str| -> Option<Vec<toml::Value>> {
+        let value: toml::Value = toml::from_str(content).ok()?;
+        let rules = value.get("rule").and_then(toml::Value::as_array);
+        Some(
+            rules
+                .into_iter()
+                .flatten()
+                .filter(|rule| rule.get("decision").and_then(toml::Value::as_str) == Some("deny"))
+                .cloned()
+                .collect(),
+        )
+    };
+    prepared
+        .edit
+        .actions
+        .iter()
+        .filter(|action| action.path == policy)
+        .any(|action| {
+            let Some(before) = action.before.as_deref() else {
+                return false;
+            };
+            match (denials(before), denials(&action.after)) {
+                (Some(before), Some(after)) => before.iter().any(|rule| !after.contains(rule)),
+                _ => true,
+            }
+        })
+}
+
 pub fn apply(
     _ctx: &DiscoveryContext,
     store: &Store,
@@ -242,11 +275,13 @@ pub fn apply(
                 "{} changed after the scan; no files were written",
                 action.path.display()
             );
+            // Nothing was written, so there is nothing to restore.
+            store.discard_snapshot(&snapshot)?;
             store.audit(&audit_event(
                 "apply",
                 Some(operation_id.clone()),
                 Some(edit.profile),
-                Some(snapshot.id.clone()),
+                None,
                 edit.agents.clone(),
                 paths.clone(),
                 false,
@@ -259,11 +294,13 @@ pub fn apply(
                 "{} no longer matches the planned input; no files were written",
                 action.path.display()
             );
+            // Nothing was written, so there is nothing to restore.
+            store.discard_snapshot(&snapshot)?;
             store.audit(&audit_event(
                 "apply",
                 Some(operation_id.clone()),
                 Some(edit.profile),
-                Some(snapshot.id.clone()),
+                None,
                 edit.agents.clone(),
                 paths.clone(),
                 false,
@@ -353,16 +390,18 @@ pub fn apply(
         return Err(error);
     }
 
-    store.audit(&audit_event(
-        "apply",
-        Some(operation_id.clone()),
-        Some(edit.profile),
-        Some(snapshot.id.clone()),
-        edit.agents.clone(),
-        paths,
-        true,
-        format!("applied {} configuration edit(s)", edit.actions.len()),
-    ))?;
+    store
+        .audit(&audit_event(
+            "apply",
+            Some(operation_id.clone()),
+            Some(edit.profile),
+            Some(snapshot.id.clone()),
+            edit.agents.clone(),
+            paths,
+            true,
+            format!("applied {} configuration edit(s)", edit.actions.len()),
+        ))
+        .map_err(|error| applied_but("the audit log could not be written", &snapshot.id, &error))?;
 
     Ok(ApplyOutcome {
         operation_id,
@@ -370,6 +409,14 @@ pub fn apply(
         receipt: Some(receipt),
         already_compliant: false,
     })
+}
+
+/// An error raised after configuration was already changed. It must say so, or a
+/// caller would believe nothing happened.
+pub fn applied_but(problem: &str, snapshot_id: &str, error: &Error) -> Error {
+    Error::state(format!(
+        "the restrictions were applied, but {problem}: {error}. Undo with: allowctl restore --snapshot {snapshot_id}"
+    ))
 }
 
 /// Verify the last applied operation. Only the agents that operation targeted
@@ -467,7 +514,7 @@ pub fn restore(
                         "nothing left to undo: every snapshot has already been restored; use --snapshot <id> to restore one again",
                     )
                 } else {
-                    Error::not_found("no snapshots are available to restore")
+                    Error::not_found("nothing to undo: allowctl has not changed any settings")
                 }
             })?,
     };

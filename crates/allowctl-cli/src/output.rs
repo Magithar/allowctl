@@ -99,11 +99,10 @@ pub fn print_scan_human(report: &ScanReport) {
                 .then_with(|| a.title.cmp(&b.title))
         });
         for finding in findings.iter().take(MAX_FINDINGS) {
-            println!(
-                "    finding {:<8} {}",
-                finding.severity.label(),
-                safe(&finding.title)
-            );
+            // Some titles already open with the severity.
+            let label = finding.severity.label();
+            let title = finding.title.strip_prefix(label).unwrap_or(&finding.title);
+            println!("    finding {label:<8} {}", safe(title.trim_start()));
         }
         if findings.len() > MAX_FINDINGS {
             println!("    ... {} more finding(s)", findings.len() - MAX_FINDINGS);
@@ -146,7 +145,7 @@ pub fn print_scan_human(report: &ScanReport) {
             report.unsupported_agents.len()
         );
     }
-    println!("Next: allowctl status, allowctl off --dry-run --all");
+    println!("Next: allowctl status, allowctl off --dry-run");
 }
 
 pub fn print_mcp_human(report: &ScanReport) {
@@ -333,7 +332,7 @@ pub fn print_status_human(report: &ScanReport) {
             unsupported_names(report)
         );
     }
-    println!("\nRecommended next step: allowctl off --dry-run --all");
+    println!("\nRecommended next step: allowctl off --dry-run");
 }
 
 pub fn print_plan_human(prepared: &PreparedPlan, dry_run: bool) {
@@ -682,7 +681,7 @@ fn print_unsupported(report: &ScanReport) {
     }
 }
 
-fn unsupported_names(report: &ScanReport) -> String {
+pub fn unsupported_names(report: &ScanReport) -> String {
     report
         .unsupported_agents
         .iter()
@@ -695,7 +694,7 @@ fn short_id(id: &str) -> &str {
     id.get(id.len().saturating_sub(12)..).unwrap_or(id)
 }
 
-fn safe(value: &str) -> String {
+pub fn safe(value: &str) -> String {
     value
         .chars()
         .map(|character| {

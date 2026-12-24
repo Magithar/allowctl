@@ -34,13 +34,13 @@ pub enum Error {
     #[error("configuration conflict at {path}: {message}")]
     Conflict { path: PathBuf, message: String },
 
-    #[error("state error: {message}")]
+    #[error("{message}")]
     State { message: String },
 
-    #[error("not found: {message}")]
+    #[error("{message}")]
     NotFound { message: String },
 
-    #[error("policy error: {message}")]
+    #[error("{message}")]
     Policy { message: String },
 
     #[error("{agent}: {message}")]
