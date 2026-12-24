@@ -525,6 +525,21 @@ pub fn print_diff_human(diff: &ScanDiff) {
         short_id(&diff.from),
         short_id(&diff.to)
     );
+    if !diff.not_compared.is_empty() {
+        let names: Vec<&str> = diff
+            .not_compared
+            .iter()
+            .map(|agent| agent.display_name())
+            .collect();
+        println!(
+            "Not compared, because only one of the two scans covered them: {}.",
+            names.join(", ")
+        );
+    }
+    if diff.compared.is_empty() {
+        println!("Nothing to compare. Run `allowctl scan --all` before and after a change.");
+        return;
+    }
     if diff.added.is_empty() && diff.removed.is_empty() && diff.changed_risk.is_empty() {
         println!("No permission changes.");
         return;

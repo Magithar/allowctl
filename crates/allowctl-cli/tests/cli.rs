@@ -701,6 +701,54 @@ fn diff_reports_permission_changes_between_scans() {
 }
 
 #[test]
+fn diff_ignores_agents_that_only_one_scan_covered() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#);
+    fixture.write_codex(&codex_demo(&fixture.project));
+
+    // The planning scan covers Claude Code only; the check afterwards covers every agent.
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    let diff = fixture.json(&["diff", "--json"]);
+    let agents = |key: &str| -> Vec<String> {
+        diff[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| rule["agent"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(agents("removed"), ["claude_code"]);
+    assert!(agents("added").iter().all(|agent| agent == "claude_code"));
+    assert_eq!(diff["compared"], serde_json::json!(["claude_code"]));
+    assert_eq!(
+        diff["not_compared"],
+        serde_json::json!(["codex", "gemini_cli", "opencode"])
+    );
+
+    // The same holds when the narrower scan is the later one.
+    fixture.run_ok(&["scan", "--agent", "claude"]);
+    let diff = fixture.json(&["diff", "--json"]);
+    assert_eq!(diff["removed"], serde_json::json!([]));
+    assert_eq!(diff["added"], serde_json::json!([]));
+}
+
+#[test]
+fn diff_of_scans_without_a_common_agent_does_not_claim_no_changes() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#);
+    fixture.write_codex(&codex_demo(&fixture.project));
+    fixture.run_ok(&["scan", "--agent", "claude"]);
+    fixture.run_ok(&["scan", "--agent", "codex"]);
+
+    let output = fixture.run(&["diff"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Not compared"), "{stdout}");
+    assert!(stdout.contains("Nothing to compare"), "{stdout}");
+    assert!(!stdout.contains("No permission changes"), "{stdout}");
+}
+
+#[test]
 fn apply_with_no_installed_agent_fails_instead_of_claiming_success() {
     let fixture = Fixture::new();
     fs::remove_dir_all(fixture.home.join(".claude")).unwrap();

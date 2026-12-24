@@ -915,6 +915,10 @@ pub struct ScanDiff {
     pub added: Vec<PermissionRule>,
     pub removed: Vec<PermissionRule>,
     pub changed_risk: Vec<RiskChange>,
+    /// Agents both scans covered.
+    pub compared: Vec<AgentId>,
+    /// Agents only one of the scans covered, so nothing is known about changes.
+    pub not_compared: Vec<AgentId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

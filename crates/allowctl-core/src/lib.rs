@@ -12,13 +12,28 @@ pub use error::{Error, Result};
 
 use std::collections::BTreeMap;
 
-use models::{PermissionRule, RiskChange, ScanDiff, ScanReport};
+use models::{AgentId, PermissionRule, RiskChange, ScanDiff, ScanReport};
 
+/// Compare the agents both scans covered. An agent that only one scan covered was
+/// not looked at in the other, which says nothing about its permissions.
 pub fn diff_scans(from: &ScanReport, to: &ScanReport) -> ScanDiff {
-    let from_grants: BTreeMap<&str, &PermissionRule> =
-        from.grants().map(|rule| (rule.id.as_str(), rule)).collect();
-    let to_grants: BTreeMap<&str, &PermissionRule> =
-        to.grants().map(|rule| (rule.id.as_str(), rule)).collect();
+    let covers =
+        |report: &ScanReport, agent: AgentId| report.agents.iter().any(|scan| scan.agent == agent);
+    let (compared, not_compared): (Vec<AgentId>, Vec<AgentId>) = AgentId::ALL
+        .into_iter()
+        .filter(|agent| covers(from, *agent) || covers(to, *agent))
+        .partition(|agent| covers(from, *agent) && covers(to, *agent));
+
+    let from_grants: BTreeMap<&str, &PermissionRule> = from
+        .grants()
+        .filter(|rule| compared.contains(&rule.agent))
+        .map(|rule| (rule.id.as_str(), rule))
+        .collect();
+    let to_grants: BTreeMap<&str, &PermissionRule> = to
+        .grants()
+        .filter(|rule| compared.contains(&rule.agent))
+        .map(|rule| (rule.id.as_str(), rule))
+        .collect();
 
     let mut added = Vec::new();
     for (id, rule) in &to_grants {
@@ -58,5 +73,7 @@ pub fn diff_scans(from: &ScanReport, to: &ScanReport) -> ScanDiff {
         added,
         removed,
         changed_risk,
+        compared,
+        not_compared,
     }
 }

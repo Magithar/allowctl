@@ -178,7 +178,7 @@ allowctl off --yes
 | `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
 | `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. Alias: `undo`. |
-| `diff [--json]` | Compare the two most recent scans. If they covered different agents, for example after `--agent`, the other agents' permissions show as added or removed. |
+| `diff [--json]` | Compare the two most recent scans. Agents that only one of them covered, for example after `--agent`, are named but not compared. |
 | `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code, Codex, and OpenCode as an MCP server. |
 | `serve` | Run a local MCP server so an agent can scan, preview, and, with your approval, restrict. See [Use it from your agent](#use-it-from-your-agent). |
 | `completions <shell>` | Generate bash, zsh, fish, PowerShell, or Elvish completions. |

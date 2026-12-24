@@ -75,10 +75,11 @@ Compares the two most recent saved scans. A dry-run and `verify` also save scans
 comparison may include a planning scan as well as an applied change. Use it to explain
 what changed, not as proof that a write occurred.
 
-The two scans may cover different agents. After `allowctl readonly --agent claude`, for
-example, the planning scan covers Claude Code only and the check that follows covers
-every agent, so the other agents' permissions are listed as added although nothing
-about them changed. Compare two `allowctl scan --all` runs to avoid this.
+The two scans may cover different agents, for example after
+`allowctl readonly --agent claude`. Only agents in both scans are compared: JSON lists
+them in `compared` and the rest in `not_compared`. Say that nothing is known about
+changes to the agents in `not_compared`. To compare every agent, run
+`allowctl scan --all` before and after the change.
 
 ### `allowctl completions <bash|zsh|fish|powershell|elvish>`
 
