@@ -10,7 +10,6 @@ repository.workspace = true
 [dependencies]
 allowctl-adapters.workspace = true
 allowctl-core.workspace = true
-chrono.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 

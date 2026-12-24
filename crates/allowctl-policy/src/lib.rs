@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use allowctl_adapters::risk::{
@@ -7,7 +7,7 @@ use allowctl_adapters::risk::{
 use allowctl_adapters::{adapter_for, adapters};
 use allowctl_core::discovery::DiscoveryContext;
 use allowctl_core::fsutil;
-use allowctl_core::id::new_id;
+use allowctl_core::id::{new_id, now_rfc3339};
 use allowctl_core::models::{
     AgentId, AgentScan, Check, EditPlan, Effect, PolicyViolation, Profile, RiskLevel, ScanReport,
     Selection, UnknownAccess, SCHEMA_VERSION,
@@ -84,6 +84,8 @@ impl VerifyReport {
 pub struct RestoreOutcome {
     pub receipt: RestoreReceipt,
     pub snapshot: Snapshot,
+    /// The next earlier snapshot a plain `restore` would undo, if any.
+    pub remaining: Option<Snapshot>,
 }
 
 pub fn scan(ctx: &DiscoveryContext, agent: Option<AgentId>) -> Result<ScanReport> {
@@ -185,7 +187,7 @@ pub fn apply(
             schema_version: SCHEMA_VERSION,
             operation_id: operation_id.clone(),
             profile: edit.profile,
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: now_rfc3339(),
             snapshot_id: String::new(),
             agents: edit.agents.clone(),
             files: Vec::new(),
@@ -318,7 +320,7 @@ pub fn apply(
         schema_version: SCHEMA_VERSION,
         operation_id: operation_id.clone(),
         profile: edit.profile,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: now_rfc3339(),
         snapshot_id: snapshot.id.clone(),
         agents: edit.agents.clone(),
         files,
@@ -458,21 +460,19 @@ pub fn restore(
     let snapshot = match snapshot_id {
         Some(id) => store.load_snapshot(id)?,
         None => store
-            .latest_snapshot()?
-            .ok_or_else(|| Error::not_found("no snapshots are available to restore"))?,
+            .latest_unrestored_snapshot()?
+            .ok_or_else(|| {
+                if matches!(store.latest_snapshot(), Ok(Some(_))) {
+                    Error::not_found(
+                        "nothing left to undo: every snapshot has already been restored; use --snapshot <id> to restore one again",
+                    )
+                } else {
+                    Error::not_found("no snapshots are available to restore")
+                }
+            })?,
     };
 
-    let receipt = store.latest_receipt()?;
-    let expected_after: BTreeMap<PathBuf, String> = match receipt {
-        Some(receipt) if receipt.snapshot_id == snapshot.id => receipt
-            .files
-            .into_iter()
-            .map(|file| (file.path, file.after_hash))
-            .collect(),
-        _ => BTreeMap::new(),
-    };
-
-    let receipt_matches = !expected_after.is_empty();
+    let expected_after = states_written_since(store, &snapshot)?;
     let mut conflicts = Vec::new();
     for file in &snapshot.files {
         let current = fsutil::read_optional_string(&file.path)?;
@@ -491,9 +491,9 @@ pub fn restore(
         if !force {
             let matches_applied = expected_after
                 .get(&file.path)
-                .map(|hash| current_hash.as_deref() == Some(hash.as_str()))
-                .unwrap_or(false);
-            if !receipt_matches || !matches_applied {
+                .zip(current_hash.as_ref())
+                .is_some_and(|(hashes, current)| hashes.contains(current));
+            if !matches_applied {
                 conflicts.push(file.path.clone());
             }
         }
@@ -587,7 +587,7 @@ pub fn restore(
     let restore = RestoreReceipt {
         schema_version: SCHEMA_VERSION,
         id: new_id("restore"),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: now_rfc3339(),
         source_operation_id: snapshot.operation_id.clone(),
         snapshot_id: snapshot.id.clone(),
         files,
@@ -615,10 +615,46 @@ pub fn restore(
         ),
     ))?;
 
+    let remaining = store.latest_unrestored_snapshot()?;
     Ok(RestoreOutcome {
         receipt: restore,
         snapshot,
+        remaining,
     })
+}
+
+/// For each file in `snapshot`, the contents (as hashes) that allowctl itself
+/// wrote since: by the operation that took the snapshot, and by later operations
+/// that started from one of those states. An operation that started from
+/// anything else picked up someone else's edit, so its result is left out and
+/// restoring over it stays a conflict.
+fn states_written_since(
+    store: &Store,
+    snapshot: &Snapshot,
+) -> Result<BTreeMap<PathBuf, BTreeSet<String>>> {
+    let mut states: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut receipts = store.receipts()?;
+    receipts.retain(|receipt| receipt.snapshot_id >= snapshot.id);
+    receipts.sort_by(|a, b| a.snapshot_id.cmp(&b.snapshot_id));
+    for receipt in receipts {
+        let own = receipt.snapshot_id == snapshot.id;
+        for file in receipt.files {
+            let Some(original) = snapshot.files.iter().find(|item| item.path == file.path) else {
+                continue;
+            };
+            let known = states.entry(file.path).or_default();
+            let continues = own
+                || file.before_hash == original.sha256
+                || file
+                    .before_hash
+                    .as_ref()
+                    .is_some_and(|before| known.contains(before));
+            if continues {
+                known.insert(file.after_hash);
+            }
+        }
+    }
+    Ok(states)
 }
 
 pub fn evaluate_check(check: &Check) -> CheckResult {
@@ -955,6 +991,22 @@ fn claude_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Po
                 || (profile == Profile::Off && is_network_tool(&rule.tool))
         };
         if !dangerous {
+            // A tool allowctl does not know may run commands or write files, so
+            // allowing it cannot count as restricted.
+            if rule.risk.level == RiskLevel::Unknown && rule.effect == Effect::Allow {
+                violations.push(
+                    PolicyViolation::new(
+                        AgentId::ClaudeCode,
+                        RiskLevel::High,
+                        format!(
+                            "allow rule for a tool allowctl does not recognize: {} [{}] ({})",
+                            rule.display, rule.id, rule.scope
+                        ),
+                        Some(rule.source_path.clone()),
+                    )
+                    .controllable(false),
+                );
+            }
             continue;
         }
         violations.push(

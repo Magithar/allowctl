@@ -219,7 +219,7 @@ impl Store {
         let snapshot = Snapshot {
             schema_version: SCHEMA_VERSION,
             id,
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::id::now_rfc3339(),
             operation_id: operation_id.to_string(),
             profile,
             agents: agents.to_vec(),
@@ -252,10 +252,11 @@ impl Store {
         Ok(snapshot)
     }
 
-    pub fn latest_snapshot(&self) -> Result<Option<Snapshot>> {
+    /// Snapshot ids, oldest first.
+    fn snapshot_ids(&self) -> Result<Vec<String>> {
         let dir = self.snapshots_dir();
         if !dir.is_dir() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let mut ids = Vec::new();
         for entry in fs::read_dir(&dir).map_err(|error| Error::io(&dir, error))? {
@@ -267,11 +268,53 @@ impl Store {
             }
         }
         ids.sort();
-        for id in ids.iter().rev() {
+        Ok(ids)
+    }
+
+    pub fn latest_snapshot(&self) -> Result<Option<Snapshot>> {
+        let dir = self.snapshots_dir();
+        for id in self.snapshot_ids()?.iter().rev() {
             let manifest = dir.join(id).join("manifest.json");
             if manifest.is_file() {
                 return self.read_json_required(&manifest).map(Some);
             }
+        }
+        Ok(None)
+    }
+
+    /// The snapshot a plain `restore` should use: the newest one whose operation
+    /// has not been undone. A snapshot is undone once it, or an earlier snapshot
+    /// covering the same files, was restored after it was taken. A snapshot left
+    /// by an operation that wrote nothing has nothing to undo and is skipped.
+    pub fn latest_unrestored_snapshot(&self) -> Result<Option<Snapshot>> {
+        let restores: Vec<RestoreReceipt> = self.read_all(&self.restores_dir())?;
+        let applied: Vec<String> = self
+            .receipts()?
+            .into_iter()
+            .map(|receipt| receipt.snapshot_id)
+            .collect();
+        for id in self.snapshot_ids()?.into_iter().rev() {
+            if !self
+                .snapshots_dir()
+                .join(&id)
+                .join("manifest.json")
+                .is_file()
+            {
+                continue;
+            }
+            let snapshot = self.load_snapshot(&id)?;
+            let undone = restores.iter().any(|restore| {
+                id_time(&restore.id) > id_time(&snapshot.id)
+                    && restore.snapshot_id <= snapshot.id
+                    && snapshot
+                        .files
+                        .iter()
+                        .all(|file| restore.files.iter().any(|done| done.path == file.path))
+            });
+            if undone || (!applied.contains(&snapshot.id) && matches_disk(&snapshot)?) {
+                continue;
+            }
+            return Ok(Some(snapshot));
         }
         Ok(None)
     }
@@ -325,6 +368,12 @@ impl Store {
         self.read_json_optional(&self.applied_dir().join("latest.json"))
     }
 
+    /// Every apply receipt that can be read. A damaged receipt is left out, which
+    /// can only turn a restore into a conflict, never hide one.
+    pub fn receipts(&self) -> Result<Vec<AppliedReceipt>> {
+        self.read_all(&self.applied_dir())
+    }
+
     pub fn save_restore(&self, receipt: &RestoreReceipt) -> Result<PathBuf> {
         let dir = self.restores_dir();
         fsutil::secure_dir(&dir)?;
@@ -340,6 +389,24 @@ impl Store {
             .map_err(|error| Error::state(format!("cannot serialize audit event: {error}")))?;
         bytes.push(b'\n');
         fsutil::append_private(&self.audit_path(), &bytes)
+    }
+
+    fn read_all<T: for<'de> Deserialize<'de>>(&self, dir: &Path) -> Result<Vec<T>> {
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut items = Vec::new();
+        for entry in fs::read_dir(dir).map_err(|error| Error::io(dir, error))? {
+            let path = entry.map_err(|error| Error::io(dir, error))?.path();
+            let is_record = path.extension().is_some_and(|ext| ext == "json")
+                && path.file_name().is_some_and(|name| name != "latest.json");
+            if is_record {
+                if let Ok(item) = self.read_json_required(&path) {
+                    items.push(item);
+                }
+            }
+        }
+        Ok(items)
     }
 
     fn read_json_optional<T: for<'de> Deserialize<'de>>(&self, path: &Path) -> Result<Option<T>> {
@@ -363,6 +430,25 @@ impl SnapshotFile {
     }
 }
 
+/// The timestamp part of an id from `new_id`, comparable across prefixes.
+fn id_time(id: &str) -> &str {
+    id.split_once('-').map_or(id, |(_, rest)| rest)
+}
+
+fn matches_disk(snapshot: &Snapshot) -> Result<bool> {
+    for file in &snapshot.files {
+        let current = match fs::read(&file.path) {
+            Ok(bytes) => Some(fsutil::sha256_hex(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(Error::io(&file.path, error)),
+        };
+        if current != file.sha256 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn safe_component(value: &str) -> bool {
     !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\', '\0'])
 }
@@ -380,7 +466,7 @@ pub fn audit_event(
 ) -> AuditEvent {
     AuditEvent {
         schema_version: SCHEMA_VERSION,
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::id::now_rfc3339(),
         event: event.into(),
         operation_id,
         profile,

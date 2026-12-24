@@ -16,7 +16,6 @@ path = "src/main.rs"
 allowctl-adapters.workspace = true
 allowctl-core.workspace = true
 allowctl-policy.workspace = true
-chrono.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true

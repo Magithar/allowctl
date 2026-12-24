@@ -18,9 +18,14 @@ pub fn new_id(prefix: &str) -> String {
     let suffix = format!("{:x}", hasher.finalize());
     format!(
         "{prefix}-{}-{}",
-        chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ"),
+        jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.9fZ"),
         &suffix[..10]
     )
+}
+
+/// The current time in UTC, as RFC 3339.
+pub fn now_rfc3339() -> String {
+    jiff::Timestamp::now().to_string()
 }
 
 /// Stable, short identifier for a permission rule.

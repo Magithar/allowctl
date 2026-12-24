@@ -42,7 +42,7 @@ jobs:
           if [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]]; then
             echo "present=true" >>"$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping the scheduled check."
+            echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set, so nothing was checked. A green run here is a skip, not a pass."
             echo "present=false" >>"$GITHUB_OUTPUT"
           else
             echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repository secret (a token from claude setup-token)."
@@ -68,7 +68,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          cargo build --release --locked -p allowctl-cli
+          cargo build --release --locked -p allowctl
       - name: Run the check
         if: steps.token.outputs.present == 'true'
         run: scripts/claude-runtime-check.sh --approve-api-calls target/release/allowctl

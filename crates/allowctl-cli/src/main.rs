@@ -1,6 +1,17 @@
+/// Shadows the standard `println!`, which panics when the reader has gone away
+/// (`allowctl scan | head`). Must stay above `mod output`.
+macro_rules! println {
+    () => {
+        crate::write_stdout("\n")
+    };
+    ($($arg:tt)*) => {
+        crate::write_stdout(&format!("{}\n", format_args!($($arg)*)))
+    };
+}
+
 mod output;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -94,7 +105,10 @@ enum Command {
     },
     #[command(about = "Restore configuration from a snapshot")]
     Restore {
-        #[arg(long, help = "Snapshot id (defaults to the latest snapshot)")]
+        #[arg(
+            long,
+            help = "Snapshot id (defaults to the latest one not yet restored)"
+        )]
         snapshot: Option<String>,
         #[arg(
             long,
@@ -113,6 +127,22 @@ enum Command {
     },
 }
 
+/// A closed pipe only means nobody is reading: the command still finishes, so an
+/// apply is verified and the exit code stays correct. Any other write error, such
+/// as a full disk, means lost output and is fatal.
+fn write_stdout(text: &str) {
+    let mut stdout = std::io::stdout().lock();
+    let written = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush());
+    if let Err(error) = written {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("error: cannot write output: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -127,7 +157,9 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<ExitCode> {
     if let Command::Completions { shell } = &cli.command {
         let mut command = Cli::command();
-        clap_complete::generate(*shell, &mut command, "allowctl", &mut std::io::stdout());
+        let mut script = Vec::new();
+        clap_complete::generate(*shell, &mut command, "allowctl", &mut script);
+        write_stdout(&String::from_utf8_lossy(&script));
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -236,7 +268,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     snapshot
                         .as_deref()
                         .map(|id| format!("snapshot {id}"))
-                        .unwrap_or_else(|| "the latest snapshot".to_string()),
+                        .unwrap_or_else(|| "the latest snapshot not yet restored".to_string()),
                     if force {
                         "be overwritten"
                     } else {
@@ -419,7 +451,6 @@ fn confirm(prompt: &str, yes: bool) -> Result<bool> {
         ));
     }
     print!("{prompt} [y/N] ");
-    use std::io::Write;
     std::io::stdout()
         .flush()
         .map_err(|error| Error::io(PathBuf::from("<stdout>"), error))?;

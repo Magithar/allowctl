@@ -528,6 +528,34 @@ fn collect_settings(
         return;
     };
 
+    // Claude Code keeps enforcing the valid part of a managed file, but can skip
+    // a user or project file that fails its schema, deny rules included.
+    if source.scope != Scope::Managed {
+        if let Some(problem) = settings_shape_problem(value) {
+            unknown_access.push(
+                UnknownAccess::new(
+                    format!("Invalid Claude Code settings: {problem}"),
+                    Some(source.path.clone()),
+                    "Claude Code can ignore a settings file with invalid values, including its deny rules",
+                    RiskLevel::High,
+                )
+                .bypassing_policy(),
+            );
+        }
+    }
+    for key in COMMAND_SETTINGS {
+        if object.get(*key).is_some_and(|value| !value.is_null()) {
+            unknown_access.push(
+                UnknownAccess::new(
+                    format!("{key} command"),
+                    Some(source.path.clone()),
+                    "Claude Code runs this command outside the permission system; allowctl does not edit it",
+                    RiskLevel::High,
+                )
+                .bypassing_policy(),
+            );
+        }
+    }
     if let Some(hooks) = object.get("hooks") {
         let count = count_hooks(hooks);
         if count > 0 {
@@ -580,17 +608,6 @@ fn collect_settings(
                 .bypassing_policy(),
             );
         }
-    }
-    if object.get("apiKeyHelper").is_some() {
-        unknown_access.push(
-            UnknownAccess::new(
-                "apiKeyHelper command",
-                Some(source.path.clone()),
-                "Claude Code runs this command outside the permission system; allowctl does not edit it",
-                RiskLevel::High,
-            )
-            .bypassing_policy(),
-        );
     }
     if let Some(plugins) = object.get("enabledPlugins").and_then(Value::as_object) {
         *plugin_count += plugins
@@ -704,6 +721,63 @@ fn collect_settings(
             }
         }
     }
+}
+
+/// Settings whose value is a command Claude Code runs by itself, without a
+/// permission check.
+const COMMAND_SETTINGS: &[&str] = &[
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "customHeadersHelper",
+    "fileSuggestion",
+    "gcpAuthRefresh",
+    "otelHeadersHelper",
+    "policyHelper",
+    "processWrapper",
+    "statusLine",
+    "subagentStatusLine",
+];
+
+/// The first value allowctl relies on whose type Claude Code would reject. The
+/// message names only the key, never the value.
+fn settings_shape_problem(value: &Value) -> Option<String> {
+    for key in ["permissions", "hooks", "env", "enabledPlugins"] {
+        if value.get(key).is_some_and(|value| !value.is_object()) {
+            return Some(format!("{key} must be an object"));
+        }
+    }
+    for pointer in [
+        "/permissions/allow",
+        "/permissions/ask",
+        "/permissions/deny",
+        "/permissions/additionalDirectories",
+        "/enabledMcpjsonServers",
+        "/disabledMcpjsonServers",
+    ] {
+        let valid = match value.pointer(pointer) {
+            None => true,
+            Some(Value::Array(items)) => items.iter().all(Value::is_string),
+            Some(_) => false,
+        };
+        if !valid {
+            let key = pointer[1..].replace('/', ".");
+            return Some(format!("{key} must be a list of strings"));
+        }
+    }
+    for pointer in [
+        "/permissions/defaultMode",
+        "/permissions/disableBypassPermissionsMode",
+    ] {
+        if value
+            .pointer(pointer)
+            .is_some_and(|value| !value.is_string())
+        {
+            let key = pointer[1..].replace('/', ".");
+            return Some(format!("{key} must be a string"));
+        }
+    }
+    None
 }
 
 fn count_hooks(value: &Value) -> usize {
@@ -1118,6 +1192,14 @@ fn plan_claude(
                 "settings root must be a JSON object; refusing to modify",
             ));
         }
+        if let Some(problem) = settings_shape_problem(&value) {
+            return Err(Error::invalid(
+                &spec.path,
+                format!(
+                    "{problem}. Claude Code can ignore a settings file with invalid values, so restrictions written here might not apply; fix it and run allowctl again"
+                ),
+            ));
+        }
         writable.push(WritableSource {
             source: ctx.source(
                 AgentId::ClaudeCode,
@@ -1441,6 +1523,7 @@ fn base_denials(profile: Profile) -> &'static [&'static str] {
     match profile {
         Profile::Off => &[
             "Bash",
+            "PowerShell",
             "BashOutput",
             "KillShell",
             "Write",
@@ -1449,13 +1532,16 @@ fn base_denials(profile: Profile) -> &'static [&'static str] {
             "NotebookEdit",
             "WebFetch",
             "WebSearch",
+            "Monitor",
             "Task",
             "Agent",
+            "Workflow",
             "Skill",
             "mcp__*",
         ],
         Profile::ReadOnly => &[
             "Bash",
+            "PowerShell",
             "BashOutput",
             "KillShell",
             "Write",
@@ -1464,6 +1550,7 @@ fn base_denials(profile: Profile) -> &'static [&'static str] {
             "NotebookEdit",
             "Task",
             "Agent",
+            "Workflow",
             "mcp__*",
         ],
     }
