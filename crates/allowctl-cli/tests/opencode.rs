@@ -256,6 +256,7 @@ fn setup_connects_opencode_and_asks_before_restricting() {
     fixture.write("opencode.jsonc", CONFIG);
     let text = fixture.text(&["setup", "--agent", "opencode", "--yes"]);
     assert!(text.contains("OpenCode: connected"), "{text}");
+    assert!(text.contains("choose \"Allow once\""), "{text}");
     let after = fixture.read("opencode.jsonc");
     let config = allowctl_core::jsonc::parse(&after).unwrap();
     assert!(after.contains("// keep this comment"));
@@ -289,7 +290,8 @@ fn blank_files_and_byte_order_marks_are_restricted_and_restored() {
         fixture.write("opencode.json", content);
         let text = fixture.text(&["readonly", "--yes"]);
         assert!(text.contains("PASS"), "{content:?}: {text}");
-        fixture.text(&["undo", "--yes"]);
+        assert!(text.contains("right away"), "{text}");
+        assert!(fixture.text(&["undo", "--yes"]).contains("right away"));
         assert_eq!(fixture.read("opencode.json"), content);
     }
 }

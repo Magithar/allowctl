@@ -302,7 +302,7 @@ fn a_failed_verification_still_says_the_change_was_made() {
     let (text, failed) = restrict(&home, "off", "claude");
     assert!(failed);
     assert!(text.contains("the restrictions were applied"), "{text}");
-    assert!(text.contains("allowctl restore --snapshot snap-"), "{text}");
+    assert!(text.contains("allowctl undo --snapshot snap-"), "{text}");
     assert_ne!(home.settings(), OPEN);
 }
 

@@ -153,7 +153,7 @@ enum Command {
         about = "Run a local MCP server so an agent can ask to reduce permissions",
         long_about = "Run a local MCP server on stdin and stdout. An agent can scan, preview, \
 restrict, and verify; restricting needs your approval in the agent. It cannot restore access: use \
-`allowctl restore` in a terminal. Your agent starts this command itself, once \
+`allowctl undo` in a terminal. Your agent starts this command itself, once \
 `allowctl setup` has connected it."
     )]
     Serve,
@@ -379,7 +379,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else if cli.details {
                 print_restore_human(&outcome);
             } else {
-                println!("Undone. Your earlier settings are back. Start a new chat in your agent to use them.");
+                println!(
+                    "Undone. Your earlier settings are back. {}",
+                    plain::when_active(&outcome.snapshot.agents)
+                );
                 if let Some(earlier) = &outcome.remaining {
                     println!(
                         "An earlier change ({}) is still in place. Run allowctl undo again to undo it.",
@@ -583,10 +586,20 @@ fn apply_prepared(
 
         let outcome = allowctl_policy::apply(ctx, store, prepared)?;
         if !json {
-            println!("Done. Start a new chat in your agent for this to take effect.\nTo undo: allowctl undo\n");
+            let agents = outcome
+                .snapshot
+                .as_ref()
+                .map_or(&[][..], |snapshot| &snapshot.agents);
+            println!(
+                "Done. {}\nTo undo: allowctl undo\n",
+                plain::when_active(agents)
+            );
             if let Some(snapshot) = outcome.snapshot.as_ref().filter(|_| view.details) {
                 println!("Snapshot: {}", snapshot.id);
-                println!("Restore with: allowctl restore --snapshot {}", snapshot.id);
+                println!(
+                    "To undo exactly this change: allowctl undo --snapshot {}",
+                    snapshot.id
+                );
             }
         }
         let verify = maybe_verify(ctx, store, &outcome)?;

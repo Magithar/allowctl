@@ -36,7 +36,7 @@ Want them to look but not touch? allowctl can make them read-only until you undo
 Make this change? You can undo it anytime with allowctl undo. [y/N]
 ```
 
-Answer `y`, then start a new chat in your agent. Changed your mind? `allowctl undo` puts your settings back.
+Answer `y`, then start a new chat in your agent (OpenCode 2 applies it right away). Changed your mind? `allowctl undo` puts your settings back.
 
 **Prefer to click?** Run `allowctl setup` once, start a new chat in Claude Code, Codex, or OpenCode, and say "Use allowctl to make you read-only". See [Use it from your agent](#use-it-from-your-agent).
 
@@ -200,10 +200,10 @@ This connects allowctl to Claude Code, Codex, and OpenCode. Start a new session 
 `setup` registers `allowctl serve`, a local MCP server that opens no network port and needs no token. For Claude Code it runs `claude mcp add`, so the `claude` command must be installed. For Codex it adds an `mcp_servers.allowctl` table to `config.toml`, with approval always required for restricting. Run `allowctl setup` again if you move or reinstall allowctl elsewhere. To disconnect, run `claude mcp remove allowctl -s user` or `codex mcp remove allowctl`.
 
 - **Approval.** Claude Code is told to ask a person on every `restrict` call, including in `bypassPermissions` mode. That prompt is enforced by the agent, not by allowctl.
-- **Undo from a terminal.** The server has no restore tool and refuses changes that would give access back. Run `allowctl restore`.
+- **Undo from a terminal.** The server has no restore tool and refuses changes that would give access back. Run `allowctl undo`.
 - **It turns itself off.** `off` and `readonly` block MCP tools, including this server.
 - **Results go to your agent's model.** They include file paths, settings, and redacted rule summaries.
-- **OpenCode.** `setup` sets `allowctl_restrict` to `ask`. OpenCode skips that question when it runs with `--auto`, after you choose "Allow always", or when a project's own settings allow the tool.
+- **OpenCode.** `setup` sets `allowctl_restrict` to `ask`. Choose "Allow once", so that it asks every time; in the app, it is under the small arrow next to "Allow always". OpenCode skips that question when it runs with `--auto`, after you choose "Allow always", or when a project's own settings allow the tool.
 - **Custom locations in Codex.** Codex does not pass every environment variable to MCP servers. `setup` lists the ones you have set (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ALLOWCTL_HOME`); run it again if that changes.
 
 ### Shell completions

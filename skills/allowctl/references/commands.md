@@ -157,7 +157,7 @@ ask the user.
 Restore refuses to overwrite files that changed after the snapshot unless `--force`
 is passed. `--force` can discard unrelated edits and must be an explicit user choice.
 
-### `allowctl setup [--agent claude|codex] [--yes]`
+### `allowctl setup [--agent claude|codex|opencode] [--yes]`
 
 Registers `allowctl serve` as an MCP server in Claude Code, Codex, and OpenCode. This changes agent
 configuration, so run it only when the user asks for it.
@@ -167,7 +167,7 @@ configuration, so run it only when the user asks for it.
 Runs a local MCP server with `scan`, `preview`, `restrict`, and `verify`. The agent
 starts it; do not run it in a shell. If these tools are available, prefer them to shell
 commands. Show the user the `preview` result before calling `restrict` with its
-`plan_id` and `what_will_change`, both copied exactly. There is no restore tool: tell the user to run `allowctl restore`.
+`plan_id` and `what_will_change`, both copied exactly. There is no restore tool: tell the user to run `allowctl undo`.
 
 ## Standard safe sequence
 

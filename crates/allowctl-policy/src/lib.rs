@@ -415,7 +415,7 @@ pub fn apply(
 /// caller would believe nothing happened.
 pub fn applied_but(problem: &str, snapshot_id: &str, error: &Error) -> Error {
     Error::state(format!(
-        "the restrictions were applied, but {problem}: {error}. Undo with: allowctl restore --snapshot {snapshot_id}"
+        "the restrictions were applied, but {problem}: {error}. Undo with: allowctl undo --snapshot {snapshot_id}"
     ))
 }
 

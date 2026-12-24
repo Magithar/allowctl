@@ -326,6 +326,16 @@ fn inner(display: &str) -> Option<&str> {
     display.split_once('(')?.1.strip_suffix(')')
 }
 
+/// Whether open chats already follow a change. OpenCode 2 rereads its settings;
+/// the other agents read them when a chat starts.
+pub fn when_active(agents: &[AgentId]) -> &'static str {
+    if agents == [AgentId::OpenCode] {
+        "OpenCode 2 applies this right away, even in open chats."
+    } else {
+        "Start a new chat in your agent for this to take effect."
+    }
+}
+
 /// `A`, `A and B`, or `A, B, and C`.
 pub fn and(names: &[&str]) -> String {
     match names {
