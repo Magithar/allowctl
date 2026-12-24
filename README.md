@@ -1,6 +1,30 @@
-# allowctl
+<h1 align="center">allowctl</h1>
 
-**See what your AI coding agents can do without asking you, and make them read-only with one command.**
+<p align="center">
+  <a href="https://github.com/Magithar/allowctl/actions/workflows/ci.yml"><img src="https://github.com/Magithar/allowctl/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache 2.0"/></a>
+  <a href="https://rustup.rs"><img src="https://img.shields.io/badge/Rust-1.85%2B-orange.svg" alt="Rust 1.85 or newer"/></a>
+</p>
+
+<p align="center">
+  <b>See what your AI coding agents can do without asking you, and make them read-only with one command.</b><br/>
+  Works with <a href="https://code.claude.com/docs">Claude Code</a>, <a href="https://developers.openai.com/codex">OpenAI Codex</a>, and <a href="https://opencode.ai">OpenCode</a>, with <a href="https://github.com/google-gemini/gemini-cli">Gemini CLI</a> as a preview.
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#your-first-run">First run</a> ·
+  <a href="#prefer-to-click">Use it from your agent</a> ·
+  <a href="#everyday-commands">Commands</a> ·
+  <a href="#is-it-safe-to-run">Is it safe?</a> ·
+  <a href="#something-not-working">Help</a> ·
+  <a href="#compatibility">Compatibility</a> ·
+  <a href="docs/reference.md">Reference</a>
+</p>
+
+<br/>
+
+## Why allowctl
 
 Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you the full list and can switch your agents to look-but-don't-touch. You can undo it anytime.
 
@@ -12,7 +36,9 @@ Claude Code
     - Open docs.example.com
 ```
 
-It works with **Claude Code**, **OpenAI Codex**, and **OpenCode**, with **Gemini CLI** as a preview. It runs only on your computer and needs no account or token.
+It runs only on your computer and needs no account or token. Ready? [Install it](#install), then try [your first run](#your-first-run).
+
+---
 
 ## Install
 
@@ -23,6 +49,8 @@ cargo install --locked --git https://github.com/Magithar/allowctl allowctl
 ```
 
 If you later see `command not found`, see [Something not working?](#something-not-working)
+
+---
 
 ## Your first run
 
@@ -53,6 +81,8 @@ Type `y` to go ahead, or press Enter to leave everything as it is.
 allowctl undo
 ```
 
+---
+
 ## Prefer to click?
 
 Connect `allowctl` to your agents once:
@@ -67,15 +97,18 @@ Then start a new chat in Claude Code, Codex, or OpenCode and say:
 
 The agent shows you every change and asks for your approval. If you can choose, pick "Allow once" rather than "Allow always", so that it asks every time. To undo, run `allowctl undo` in a terminal; the agent connection has no undo, on purpose. [More about this](docs/reference.md#use-it-from-your-agent)
 
+---
+
 ## Everyday commands
 
 | Run this | To |
 | --- | --- |
-| `allowctl` | See what your agents can do, and choose whether to make them read-only |
-| `allowctl readonly` | Let agents look but not touch |
-| `allowctl off` | Do the same, and also block web access |
-| `allowctl verify` | Check that the restrictions are still in place |
-| `allowctl undo` | Undo the last change; repeat to undo earlier ones |
+| [`allowctl`](#your-first-run) | See what your agents can do, and choose whether to make them read-only |
+| [`allowctl readonly`](#readonly-or-off) | Let agents look but not touch |
+| [`allowctl off`](#readonly-or-off) | Do the same, and also block web access |
+| [`allowctl verify`](#something-not-working) | Check that the restrictions are still in place |
+| [`allowctl undo`](docs/reference.md#commands) | Undo the last change; repeat to undo earlier ones |
+| [`allowctl setup`](#prefer-to-click) | Approve changes from inside your agent |
 
 `readonly`, `off`, and `undo` ask before changing anything. Useful extras:
 
@@ -102,6 +135,8 @@ For Claude Code, OpenCode, and Gemini CLI:
 
 See [exactly what changes for each agent](docs/reference.md#profiles).
 
+---
+
 ## What it can't do
 
 `allowctl` edits your agents' settings files. It is not a sandbox, and it does not:
@@ -113,6 +148,8 @@ See [exactly what changes for each agent](docs/reference.md#profiles).
 
 When something like this is left over, `allowctl` tells you instead of claiming that everything is locked down.
 
+---
+
 ## Is it safe to run?
 
 - **It asks first.** Every change is shown before you approve it.
@@ -121,6 +158,8 @@ When something like this is left over, `allowctl` tells you instead of claiming 
 - **It hides secrets.** Rules are shown in shortened form. The saved copies can contain secrets from your settings, so only your user account can read them (in `~/.allowctl`).
 
 More in [state and safety](docs/reference.md#state-and-safety) and the [threat model](docs/threat-model.md).
+
+---
 
 ## Something not working?
 
@@ -138,24 +177,28 @@ echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 | `INCOMPLETE` | The restrictions are in place, but something outside allowctl's control remains. It lists what. |
 | `FAIL` | Some restrictions are missing. Run `allowctl readonly` or `allowctl off` again. |
 
-After `allowctl undo`, `FAIL` is expected, because the restrictions are gone.
+These also set the [exit code](docs/reference.md#exit-codes). After `allowctl undo`, `FAIL` is expected, because the restrictions are gone.
 
-**`allowctl setup` says "not connected"**: the reason is printed next to it. Most often, your agents are already read-only, which also blocks allowctl's own connection. Run `allowctl undo`, then `allowctl setup`.
+**`allowctl setup` says "not connected"**: the reason is printed next to it. Most often, your agents are already read-only, which also blocks allowctl's own connection. Run `allowctl undo`, then `allowctl setup`. [More about `setup`](docs/reference.md#use-it-from-your-agent)
 
 **Something else?** [Open an issue](https://github.com/Magithar/allowctl/issues).
+
+---
 
 ## Compatibility
 
 | Agent | Status | Last tested version |
 | --- | --- | --- |
-| Claude Code | Supported | 2.1.335 (2026-12-24) |
-| OpenAI Codex | Supported | 0.172.0 (2026-12-24) |
-| OpenCode | Supported from 2.2.3 | 2.4.5 (2026-12-24) |
-| Gemini CLI | Preview | Not yet checked against a real install |
+| [Claude Code](docs/reference.md#claude-code) | Supported | 2.1.335 (2026-12-24) |
+| [OpenAI Codex](docs/reference.md#codex) | Supported | 0.172.0 (2026-12-24) |
+| [OpenCode](docs/reference.md#opencode) | Supported from 2.2.3 | 2.4.5 (2026-12-24) |
+| [Gemini CLI](docs/reference.md#gemini-cli) | Preview | Not yet checked against a real install |
 
-It runs on macOS and Linux. Windows support is experimental, so review every `--dry-run` there before applying.
+It runs on macOS and Linux. [Windows support](docs/reference.md#platforms) is experimental, so review every `--dry-run` there before applying.
 
-Other agents, such as Cursor and GitHub Copilot CLI, are named if found, but not checked or changed. See [how each agent was tested](docs/reference.md#test-evidence) and the [known limitations](docs/reference.md#limitations).
+[Other agents](docs/reference.md#other-agents), such as Cursor and GitHub Copilot CLI, are named if found, but not checked or changed. See [how each agent was tested](docs/reference.md#test-evidence) and the [known limitations](docs/reference.md#limitations).
+
+---
 
 ## More ways to install
 
@@ -190,11 +233,15 @@ cargo install --locked --path crates/allowctl-cli
 
 **Agent Skill.** The repository also ships a skill that teaches coding agents to check and reduce permissions, and to change nothing unless you ask. See [skills/README.md](skills/README.md) to install it.
 
+---
+
 ## Learn more
 
 - [Reference](docs/reference.md): every command, profile, exit code, and file it reads
 - [Architecture](docs/architecture.md) and [threat model](docs/threat-model.md)
 - [Roadmap](docs/tasks.md) and [changelog](CHANGELOG.md)
+
+---
 
 ## Contributing
 
