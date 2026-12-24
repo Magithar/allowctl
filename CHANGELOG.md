@@ -4,7 +4,7 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-25
 
 First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are supported; Gemini CLI is a preview. See the compatibility matrix in the README for tested versions.
 
