@@ -512,6 +512,12 @@ pub fn print_restore_human(outcome: &RestoreOutcome) {
     println!(
         "The last applied policy is no longer in effect; the apply receipt is kept for audit."
     );
+    if let Some(earlier) = &outcome.remaining {
+        println!(
+            "An earlier change ({}) has not been undone. Run allowctl restore again to undo it.",
+            earlier.profile
+        );
+    }
 }
 
 pub fn print_diff_human(diff: &ScanDiff) {
@@ -616,6 +622,7 @@ pub fn restore_json(outcome: &RestoreOutcome) -> serde_json::Value {
         "source_operation_id": outcome.snapshot.operation_id,
         "profile": outcome.snapshot.profile.as_str(),
         "forced": outcome.receipt.forced,
+        "remaining_snapshot_id": outcome.remaining.as_ref().map(|snapshot| &snapshot.id),
         "files": outcome.receipt.files.iter().map(|file| serde_json::json!({
             "path": file.path,
             "before_hash": file.before_hash,

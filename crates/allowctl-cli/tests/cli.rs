@@ -1775,3 +1775,222 @@ fn unsupported_agents_are_reported_but_never_read_or_modified() {
 
     assert_eq!(fs::read_to_string(&cursor_config).unwrap(), cursor_contents);
 }
+
+const CODEX_OPEN: &str = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn claude_powershell_is_denied_like_bash() {
+    for profile in ["off", "readonly"] {
+        let fixture = Fixture::new();
+        fixture.write_claude(
+            r#"{"env":{"CLAUDE_CODE_USE_POWERSHELL_TOOL":"1"},"permissions":{"allow":["PowerShell","PowerShell(rm:*)","Workflow"]}}"#,
+        );
+        let output = fixture.run_ok(&[profile, "--agent", "claude", "--yes"]);
+        assert!(stdout(&output).contains("PASS"), "{}", stdout(&output));
+
+        let claude: Value =
+            serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+        assert_eq!(claude["permissions"]["allow"], serde_json::json!([]));
+        let deny = claude["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.iter().any(|rule| rule == "PowerShell"));
+        assert!(deny.iter().any(|rule| rule == "Workflow"));
+
+        // Access that comes back after the apply must fail verification.
+        fixture.write_claude(r#"{"permissions":{"allow":["PowerShell"]}}"#);
+        let verify = fixture.run(&["verify"]);
+        assert_eq!(verify.status.code(), Some(2));
+        assert!(stdout(&verify).contains("FAIL"));
+    }
+}
+
+#[test]
+fn claude_allow_rule_for_an_unknown_tool_prevents_a_pass() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["FutureShell","TaskList"]}}"#);
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let verify = fixture.run(&["verify"]);
+    assert_eq!(verify.status.code(), Some(2));
+    let text = stdout(&verify);
+    assert!(text.contains("INCOMPLETE") && !text.contains("PASS"));
+    assert!(text.contains("FutureShell"));
+    // Known harmless tools stay quiet.
+    assert!(!text.contains("TaskList"));
+}
+
+#[test]
+fn claude_settings_with_invalid_types_are_refused_and_never_pass() {
+    let invalid = [
+        r#"{"permissions":{"allow":"Bash"}}"#,
+        r#"{"permissions":{"deny":[1]}}"#,
+        r#"{"permissions":[]}"#,
+        r#"{"permissions":{"defaultMode":1}}"#,
+        r#"{"env":"x"}"#,
+    ];
+    for contents in invalid {
+        let fixture = Fixture::new();
+        fixture.write_claude(contents);
+        let output = fixture.run(&["off", "--agent", "claude", "--yes"]);
+        assert_eq!(output.status.code(), Some(1), "{contents}");
+        assert!(stderr(&output).contains("must be"), "{contents}");
+        assert_eq!(
+            fs::read_to_string(fixture.claude_settings()).unwrap(),
+            contents
+        );
+    }
+
+    // The same damage after a clean apply must not keep passing.
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+    let mut claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    claude["permissions"]["allow"] = Value::from("Bash");
+    fixture.write_claude(&claude.to_string());
+    let verify = fixture.run(&["verify"]);
+    assert_eq!(verify.status.code(), Some(2));
+    assert!(!stdout(&verify).contains("PASS"));
+}
+
+#[test]
+fn claude_command_settings_prevent_a_pass() {
+    for key in ["statusLine", "awsAuthRefresh", "apiKeyHelper"] {
+        let fixture = Fixture::new();
+        fixture.write_claude(&format!(r#"{{"{key}":"run-me"}}"#));
+        fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+        let verify = fixture.run(&["verify"]);
+        assert_eq!(verify.status.code(), Some(2), "{key}");
+        assert!(stdout(&verify).contains("INCOMPLETE"), "{key}");
+        assert!(stdout(&verify).contains(key), "{key}");
+    }
+}
+
+#[test]
+fn restore_works_after_reapplying_the_same_profile() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    fixture.write_codex(CODEX_OPEN);
+    fixture.run_ok(&["off", "--all", "--yes"]);
+    fixture.run_ok(&["off", "--all", "--yes"]);
+    fixture.run_ok(&["restore", "--yes"]);
+    assert_eq!(
+        fs::read_to_string(fixture.claude_settings()).unwrap(),
+        CLAUDE_DEMO
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.codex_config()).unwrap(),
+        CODEX_OPEN
+    );
+}
+
+#[test]
+fn repeated_restore_unwinds_chained_profiles_then_stops() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    fixture.write_codex(CODEX_OPEN);
+    fixture.run_ok(&["readonly", "--all", "--yes"]);
+    let readonly = fs::read(fixture.claude_settings()).unwrap();
+    fixture.run_ok(&["off", "--all", "--yes"]);
+
+    let first = fixture.run_ok(&["restore", "--yes"]);
+    assert!(stdout(&first).contains("An earlier change (readonly)"));
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), readonly);
+
+    let second = fixture.run_ok(&["restore", "--yes"]);
+    assert!(!stdout(&second).contains("An earlier change"));
+    assert_eq!(
+        fs::read_to_string(fixture.claude_settings()).unwrap(),
+        CLAUDE_DEMO
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.codex_config()).unwrap(),
+        CODEX_OPEN
+    );
+
+    let third = fixture.run(&["restore", "--yes"]);
+    assert_eq!(third.status.code(), Some(1));
+    assert!(stderr(&third).contains("nothing left to undo"));
+}
+
+#[test]
+fn restoring_the_first_snapshot_skips_later_ones_but_keeps_manual_edits() {
+    for manual_edit in [false, true] {
+        let fixture = Fixture::new();
+        fixture.write_claude(CLAUDE_DEMO);
+        fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+        let snapshot = fixture.snapshots()[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if manual_edit {
+            let mut claude: Value =
+                serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap())
+                    .unwrap();
+            claude["model"] = Value::from("my-edit");
+            fixture.write_claude(&claude.to_string());
+        }
+        fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+        let before = fs::read_to_string(fixture.claude_settings()).unwrap();
+
+        let restore = fixture.run(&["restore", "--snapshot", &snapshot, "--yes"]);
+        let after = fs::read_to_string(fixture.claude_settings()).unwrap();
+        if manual_edit {
+            assert_eq!(restore.status.code(), Some(1));
+            assert!(stderr(&restore).contains("configuration conflict"));
+            assert_eq!(after, before);
+        } else {
+            assert!(restore.status.success(), "{}", stderr(&restore));
+            assert_eq!(after, CLAUDE_DEMO);
+            // The later `off` was undone along with it.
+            let again = fixture.run(&["restore", "--yes"]);
+            assert!(stderr(&again).contains("nothing left to undo"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stdout_does_not_crash_or_change_the_outcome() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_DEMO);
+    for args in [
+        &["scan"][..],
+        &["scan", "--json"],
+        &["completions", "bash"],
+        &["off", "--agent", "claude", "--yes"],
+    ] {
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_allowctl"))
+            .args(args)
+            .current_dir(&fixture.project)
+            .env("HOME", &fixture.home)
+            .env("CLAUDE_CONFIG_DIR", fixture.home.join(".claude"))
+            .env("CODEX_HOME", fixture.home.join(".codex"))
+            .env("CLAUDE_JSON_PATH", fixture.home.join(".claude.json"))
+            .env("GEMINI_CLI_HOME", &fixture.home)
+            .env("ALLOWCTL_HOME", &fixture.state)
+            .stdout(std::os::fd::OwnedFd::from(writer))
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("run allowctl");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "", "{args:?}");
+    }
+    let claude = fs::read_to_string(fixture.claude_settings()).unwrap();
+    assert!(claude.contains("\"disable\""));
+}

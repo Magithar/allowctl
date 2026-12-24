@@ -26,7 +26,7 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 | Agent | Status | Last tested version | Evidence |
 | --- | --- | --- | --- |
 | Claude Code | Supported | 2.1.296 (2026-10-25) | A live runtime check on macOS against the v0.1 candidate: after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
-| OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
+| OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. On 0.172.0 (2026-12-24) only the user-level config was rechecked: after `off`, Codex reported a read-only sandbox. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
 | Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
 
 Agent configuration formats change between releases. Newer versions than those listed may add settings that allowctl does not model; those should surface as `INCOMPLETE` or `FAIL`, never `PASS`. Please report any version that behaves differently.
@@ -39,7 +39,7 @@ Agent configuration formats change between releases. Newer versions than those l
 | --- | --- | --- |
 | macOS arm64 and x64 | Yes | Tests run in CI on arm64; live agent checks were run on macOS |
 | Linux x64 and arm64 | Yes, statically linked (musl) | Tests run in CI on x64. The binary needs no particular glibc version; the arm64 build was checked on Ubuntu 20.04, Debian 11, and Alpine |
-| Windows x64 and arm64 | Yes | The build and `--version` are checked in CI; the test suite is not yet run on Windows |
+| Windows x64 and arm64 | Experimental | Only the build and `--version` are checked in CI; the test suite does not run on Windows yet, so review every `--dry-run` before applying |
 
 Known issue: when Claude Code has cached a server-managed policy (`~/.claude/remote-settings.json`), allowctl reports it as residual access, so the result is `INCOMPLETE` and `verify` exits 2, even if the cache holds no policy. It fails safe (no false `PASS`). See [docs/p0-audit.md](docs/p0-audit.md#incomplete-in-the-isolated-home-explained).
 
@@ -114,6 +114,7 @@ allowctl off --all --dry-run      # show every proposed edit, write nothing
 allowctl off --all                # interactive confirmation, then apply
 allowctl verify                   # check the applied policy
 allowctl restore --snapshot <id>  # return to the pre-apply snapshot
+allowctl restore                  # or undo the latest change; repeat to undo earlier ones
 ```
 
 Non-interactive use requires `--yes`:
@@ -133,7 +134,7 @@ allowctl off --all --yes
 | `readonly` | Preserve reads and network, deny shell, writes, delegation, MCP, and sandbox escalation. |
 | `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
-| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. |
+| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. |
 | `diff [--json]` | Compare the two most recent scans. |
 | `completions <shell>` | Generate bash, zsh, fish, PowerShell, or Elvish completions. |
 
@@ -189,7 +190,7 @@ Gemini CLI is restricted through a user-level settings file and an allowctl-mana
 | `1` | Operational error: I/O, parse failure, conflict, unsafe path, missing state. |
 | `2` | Verification failure, or refused non-interactive mutation without `--yes`. |
 
-`verify` exits `2` for failed checks **and** for residual access outside allowctl's control, including hooks, plugins, extensions, trusted Gemini folders, managed policy, and Codex execution-policy rules, which can act outside the applied policy. `off` and `readonly` exit `0` when all controllable checks pass, even if residual access is reported; the output says `INCOMPLETE` in that case.
+`verify` exits `2` for failed checks **and** for residual access outside allowctl's control, including hooks, plugins, extensions, commands set in Claude Code settings (such as `statusLine` and `apiKeyHelper`), allow rules for tools allowctl does not recognize, trusted Gemini folders, managed policy, and Codex execution-policy rules, which can act outside the applied policy. `off` and `readonly` exit `0` when all controllable checks pass, even if residual access is reported; the output says `INCOMPLETE` in that case.
 
 ## State and safety
 
@@ -197,6 +198,7 @@ Gemini CLI is restricted through a user-level settings file and an allowctl-mana
 - Snapshots contain the exact prior bytes of edited files. They may contain credentials, so they are owner-only.
 - Edits use a temp file, `fsync`, and atomic rename.
 - Before writing, allowctl re-hashes each target and aborts on a conflict.
+- Claude Code settings with invalid values (for example `"allow": "Bash"` instead of a list) are refused, because Claude Code can ignore the whole file, deny rules included.
 - If a write or receipt fails, already-written files are rolled back.
 - Snapshot IDs and stored filenames are validated; symlinked configuration is never modified.
 - Raw permission-rule text is never printed or persisted by allowctl. Rules are shown as redacted summaries such as `Bash(curl …)` plus a stable id; receipts store a SHA-256 of a rule instead of the rule. Only snapshots hold exact prior bytes, for restore.

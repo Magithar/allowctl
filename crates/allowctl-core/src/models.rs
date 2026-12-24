@@ -552,7 +552,7 @@ impl ScanReport {
             schema_version: SCHEMA_VERSION,
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
             id: crate::id::new_id("scan"),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::id::now_rfc3339(),
             cwd,
             agents,
             unsupported_agents: Vec::new(),

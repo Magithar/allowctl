@@ -59,9 +59,8 @@ pub fn classify_rule(raw: &str) -> RiskAssessment {
     }
 
     match tool.as_str() {
-        "bash" | "shell" | "exec" | "execute" | "terminal" | "shelltool" | "run_shell_command" => {
-            classify_shell(specifier)
-        }
+        "bash" | "powershell" | "shell" | "exec" | "execute" | "terminal" | "shelltool"
+        | "run_shell_command" => classify_shell(specifier),
         "write" | "edit" | "multiedit" | "notebookedit" | "strreplace" | "apply_patch"
         | "write_file" | "replace" | "edittool" | "writefiletool" | "save_memory"
         | "memorytool" => classify_write(specifier),
@@ -87,15 +86,30 @@ pub fn classify_rule(raw: &str) -> RiskAssessment {
             RiskCategory::FileRead,
             "read-only tool access",
         ),
+        // Claude Code session bookkeeping: no file, shell, or network reach.
+        "askuserquestion" | "enterplanmode" | "exitplanmode" | "taskcreate" | "taskget"
+        | "tasklist" | "taskupdate" | "taskstop" | "taskoutput" | "bashoutput" | "killshell"
+        | "toolsearch" | "lsp" | "notebookread" | "listagents" | "reportfindings"
+        | "waitformcpservers" | "cronlist" | "crondelete" => RiskAssessment::new(
+            RiskLevel::Low,
+            RiskCategory::Other,
+            "session bookkeeping or read-only tool access",
+        ),
+        // Commands run by Monitor follow the Bash rules; its own rule covers
+        // WebSocket connections.
+        "monitor" => RiskAssessment::new(
+            RiskLevel::High,
+            RiskCategory::NetworkEgress,
+            "can open WebSocket connections",
+        ),
         "webfetch" | "websearch" | "web_search" | "browser" | "fetch" | "web_fetch"
         | "google_web_search" | "webfetchtool" | "googlesearchtool" => classify_network(specifier),
-        "task" | "agent" | "dispatch" | "delegate" | "invoke_agent" | "complete_task" => {
-            RiskAssessment::new(
-                RiskLevel::High,
-                RiskCategory::AgentDelegation,
-                "agent delegation can acquire additional tool access",
-            )
-        }
+        "task" | "agent" | "workflow" | "dispatch" | "delegate" | "invoke_agent"
+        | "complete_task" => RiskAssessment::new(
+            RiskLevel::High,
+            RiskCategory::AgentDelegation,
+            "agent delegation can acquire additional tool access",
+        ),
         "skill" => RiskAssessment::new(
             RiskLevel::Medium,
             RiskCategory::Other,
@@ -377,7 +391,14 @@ pub fn classify_trust_level(value: &str) -> RiskAssessment {
 pub fn is_shell_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "bash" | "shell" | "exec" | "execute" | "terminal" | "shelltool" | "run_shell_command"
+        "bash"
+            | "powershell"
+            | "shell"
+            | "exec"
+            | "execute"
+            | "terminal"
+            | "shelltool"
+            | "run_shell_command"
     )
 }
 
@@ -411,6 +432,7 @@ pub fn is_network_tool(tool: &str) -> bool {
             | "google_web_search"
             | "webfetchtool"
             | "googlesearchtool"
+            | "monitor"
     )
 }
 
@@ -456,7 +478,7 @@ pub fn is_mcp_tool(tool: &str) -> bool {
 pub fn is_delegation_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "task" | "agent" | "dispatch" | "delegate" | "invoke_agent" | "complete_task"
+        "task" | "agent" | "workflow" | "dispatch" | "delegate" | "invoke_agent" | "complete_task"
     )
 }
 

@@ -50,6 +50,18 @@ jobs:
           rustup default "$msrv"
       - run: cargo check --workspace --all-targets --locked
 
+  advisories:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo install cargo-audit --locked
+      # Also fails on unmaintained and unsound crates.
+      - run: cargo audit --deny warnings
+
   windows:
     name: Windows build
     runs-on: windows-latest

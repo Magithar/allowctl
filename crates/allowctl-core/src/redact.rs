@@ -28,7 +28,15 @@ const SECRET_MARKERS: &[&str] = &[
     "key=",
 ];
 
-const SHELL_TOOLS: &[&str] = &["bash", "shell", "exec", "execute", "terminal"];
+const SHELL_TOOLS: &[&str] = &[
+    "bash",
+    "powershell",
+    "monitor",
+    "shell",
+    "exec",
+    "execute",
+    "terminal",
+];
 
 /// Summary of a permission rule, for example `Bash(curl …)` or `Read(src/**)`.
 pub fn rule_display(tool: &str, specifier: Option<&str>) -> String {
@@ -140,6 +148,10 @@ mod tests {
             "Bash(…)"
         );
         assert_eq!(rule_display("Bash", Some("/usr/bin/env:*")), "Bash(env:*)");
+        assert_eq!(
+            rule_display("PowerShell", Some("Connect-Thing hunter2")),
+            "PowerShell(Connect-Thing …)"
+        );
     }
 
     #[test]

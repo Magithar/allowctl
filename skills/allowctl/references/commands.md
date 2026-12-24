@@ -146,8 +146,8 @@ Exit code `2` means verification is not clean. Distinguish `control_failures` fr
 
 ### `allowctl restore [--snapshot <id>] [--force] [--yes]`
 
-Restores a snapshot. **The default is the latest snapshot, which may not be the one
-you intend.** Always pass the snapshot ID returned by the apply operation you are
+Restores a snapshot. **The default is the latest snapshot not yet restored,
+which may not be the one you intend.** Repeating it undoes earlier changes one at a time. Always pass the snapshot ID returned by the apply operation you are
 undoing. If the ID is unknown, do not run `restore`; inspect the operation output or
 ask the user.
 
