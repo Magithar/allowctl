@@ -6,7 +6,7 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ### Added
 
-- `status --line`: one line saying what agents can do without asking, for a status bar or a dashboard such as modBOARD. It names no paths, rules, or servers, and does not save the scan, so running it often leaves `diff` alone. `--names` adds the names of the connected MCP servers, for a screen only you see.
+- `status --line`: one line saying what agents can do without asking, for a status bar or a dashboard such as modBOARD. It names no paths, rules, or servers, and does not save the scan, so running it often leaves `diff` alone. `--names` adds the names of the connected MCP servers, for a screen only you see. `--card` adds a second line, of JSON, that a dashboard can draw: each problem with its fix, and per agent which commands, websites, and tools it may use.
 
 ## [0.1.0] - Unreleased
 

@@ -172,6 +172,229 @@ fn status_line_names_servers_only_when_asked() {
     assert!(!home.run(&["status", "--names"]).status.success());
 }
 
+/// The second line of `status --line --card`.
+fn card(home: &Home) -> serde_json::Value {
+    let text = home.ok(&["status", "--line", "--card"]);
+    assert_eq!(text.lines().count(), 2, "{text}");
+    serde_json::from_str(text.lines().last().unwrap()).unwrap()
+}
+
+fn fact(card: &serde_json::Value, agent: &str, label: &str) -> String {
+    let agents = card["agents"].as_array().unwrap();
+    let agent = agents.iter().find(|a| a["name"] == agent).unwrap();
+    let facts = agent["facts"].as_array().unwrap();
+    let found = facts.iter().find(|fact| fact["label"] == label);
+    found.map_or(String::new(), |fact| fact["text"].as_str().unwrap().into())
+}
+
+/// Each problem as `level: text (detail) > fix`.
+fn problems(card: &serde_json::Value) -> Vec<String> {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    card["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            format!(
+                "{}: {} ({}) > {}",
+                text(&p["level"]),
+                text(&p["text"]),
+                text(&p["detail"]),
+                text(&p["fix"])
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn status_card_gives_each_problem_a_fix() {
+    let home = Home::new();
+    let real = home.root.join("project");
+    let home = home.with_codex(&format!(
+        "[mcp_servers.docs]\ncommand = \"x\"\n[projects.\"{0}\"]\ntrust_level = \"trusted\"\n[projects.\"{0}/gone\"]\ntrust_level = \"trusted\"\n[projects.\"/Volumes/unplugged/x\"]\ntrust_level = \"trusted\"\n",
+        real.display()
+    ));
+    let rules = r#"{"permissions":{"allow":["Bash(ls:*)","Bash(find /secret/place:*)","Bash(nohup x)","WebFetch(domain:*)"]}}"#;
+    fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
+    fs::create_dir_all(home.root.join(".cursor")).unwrap();
+    let card = card(&home);
+    assert_eq!(card["card"], "access");
+    assert_eq!(card["unchecked"][0], "Cursor");
+    // What matters now comes before what can wait. A folder on a disk that may
+    // be unplugged isn't gone. Websites and commands that only read are facts.
+    assert_eq!(
+        problems(&card),
+        [
+            "review: Claude can run 2 risky commands without asking (find and nohup) > type /permissions in Claude Code",
+            "tidy: Codex still trusts a folder that is gone () > remove it from Codex's config.toml",
+        ]
+    );
+    assert_eq!(fact(&card, "Claude", "Commands"), "ls, find and nohup");
+    assert_eq!(fact(&card, "Claude", "Web"), "any website");
+    assert_eq!(fact(&card, "Claude", "Files"), "asks first");
+    assert_eq!(fact(&card, "Codex", "Trusts"), "2 folders");
+    assert_eq!(fact(&card, "Codex", "Tools"), "docs");
+    // Nothing set, so nothing said.
+    assert_eq!(fact(&card, "Codex", "Sandbox"), "");
+
+    // Names of commands, but never the rest of one, or a path.
+    let text = card.to_string();
+    for hidden in ["/secret", "/gone", "unplugged"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+    assert!(!home.root.join(".allowctl/scans").exists());
+    assert!(!home.run(&["status", "--card"]).status.success());
+}
+
+#[test]
+fn status_card_says_one_problem_once() {
+    let home = Home::new().with_codex("sandbox_mode = \"workspace-write\"\n");
+    let settings = |text: &str| fs::write(home.root.join(".claude/settings.json"), text).unwrap();
+    for (text, expected) in [
+        ("{}", ""),
+        (r#"{"permissions":{"allow":["Bash(ls:*)"],"deny":["Edit","Write"]}}"#, ""),
+        ("{not json", "high: Claude has settings allowctl can't make sense of (So it can't tell what this agent may do) > run allowctl to see which file"),
+        // Any command covers the rest.
+        (r#"{"permissions":{"allow":["Bash","Edit","Bash(rm:*)"]}}"#, "high: Claude can run any command without asking () > type /permissions in Claude Code"),
+        (r#"{"permissions":{"defaultMode":"bypassPermissions","allow":["Edit"]}}"#, "high: Claude can do anything without asking () > set defaultMode to default in Claude's settings.json"),
+        (r#"{"permissions":{"defaultMode":"acceptEdits"}}"#, "review: Claude can change files without asking () > set defaultMode to default in Claude's settings.json"),
+        (r#"{"permissions":{"allow":["Edit"]}}"#, "review: Claude can change files without asking () > type /permissions in Claude Code"),
+    ] {
+        settings(text);
+        let card = card(&home);
+        // Codex in its sandbox is as it should be.
+        assert_eq!(problems(&card).join("; "), expected, "{text}");
+        // Never "asks first" of an agent that may not.
+        if text.contains("bypass") || text.contains("not json") {
+            assert!(!card.to_string().contains("asks first"), "{card}");
+        }
+    }
+
+    settings("{}");
+    fs::write(
+        home.codex(),
+        "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        problems(&card(&home)),
+        [
+            "high: Codex runs with no sandbox (Its commands can change anything on this computer) > set sandbox_mode to workspace-write in Codex's config.toml",
+            "high: Codex runs commands without asking first () > set approval_policy to on-request in Codex's config.toml",
+        ]
+    );
+}
+
+#[test]
+fn status_card_never_calls_skipped_settings_fine() {
+    let home = Home::new();
+    let line = |home: &Home| {
+        let out = home.run(&["status", "--line"]);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // allowctl skips each of these, so it can't say what they allow.
+    for text in [
+        r#"{"permissions":{"allow":"Bash"}}"#,
+        r#"{"permissions":["Bash"]}"#,
+        r#"["Bash"]"#,
+    ] {
+        fs::write(home.root.join(".claude/settings.json"), text).unwrap();
+        let card = card(&home);
+        assert_eq!(card["problems"][0]["id"], "unreadable", "{text}");
+        assert!(!card.to_string().contains("asks first"), "{card}");
+        assert!(line(&home).starts_with("Claude: unreadable"), "{text}");
+    }
+
+    // A profile of the user's own overrides the sandbox setting next to it.
+    fs::write(home.root.join(".claude/settings.json"), "{}").unwrap();
+    let profile = "default_permissions = \"wide\"\nsandbox_mode = \"read-only\"\n[permissions.wide.filesystem]\n\"/\" = \"write\"\n";
+    let home = home.with_codex(profile);
+    let wide = card(&home);
+    assert_eq!(wide["problems"][0]["id"], "unreadable");
+    assert_eq!(fact(&wide, "Codex", "Sandbox"), "");
+    // One of Codex's own says what it is.
+    for (name, id, sandbox) in [
+        (":read-only", "", "can't change files"),
+        (":workspace", "", "can change files in the project"),
+        (":danger-full-access", "no-sandbox", "none"),
+    ] {
+        fs::write(home.codex(), format!("default_permissions = \"{name}\"\n")).unwrap();
+        let card = card(&home);
+        assert_eq!(
+            card["problems"][0]["id"].as_str().unwrap_or(""),
+            id,
+            "{name}"
+        );
+        assert_eq!(fact(&card, "Codex", "Sandbox"), sandbox);
+    }
+}
+
+#[test]
+fn status_card_says_when_hooks_run() {
+    let home = Home::new();
+    let hooks = r#"{"hooks":{"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"/secret/x"}]}]}}"#;
+    fs::write(home.root.join(".claude/settings.json"), hooks).unwrap();
+    let card = card(&home);
+    assert_eq!(
+        fact(&card, "Claude", "Hooks"),
+        "run their own commands, which allowctl doesn't check"
+    );
+    assert!(!card.to_string().contains("/secret"));
+}
+
+#[test]
+fn status_card_names_the_access_and_a_fix_that_fits() {
+    let home = Home::new();
+    let settings = |text: &str| fs::write(home.root.join(".claude/settings.json"), text).unwrap();
+    settings(r#"{"permissions":{"allow":["Read"]}}"#);
+    let read = card(&home);
+    assert_eq!(
+        problems(&read),
+        ["review: Claude can read any file without asking (Some may hold passwords or keys) > type /permissions in Claude Code"]
+    );
+    assert_eq!(fact(&read, "Claude", "Commands"), "asks first");
+    settings(r#"{"permissions":{"defaultMode":"turbo"}}"#);
+    assert_eq!(
+        problems(&card(&home)),
+        ["review: Claude uses a permission mode allowctl doesn't know () > set defaultMode to default in Claude's settings.json"]
+    );
+    settings("{}");
+
+    // OpenCode allows what no rule mentions: with no rule, there is none to change.
+    let file = home.root.join(".config/opencode/opencode.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (text, expected) in [
+        ("{}", r#"high: OpenCode can run any command without asking () > add "permission": "ask" to OpenCode's opencode.json"#),
+        (r#"{"permission":{"bash":"allow"}}"#, "high: OpenCode can run any command without asking () > change allow to ask in OpenCode's opencode.json"),
+        // The fix it names works.
+        (r#"{"permission":"ask"}"#, ""),
+    ] {
+        fs::write(&file, text).unwrap();
+        assert_eq!(problems(&card(&home)).join("; "), expected, "{text}");
+    }
+}
+
+#[test]
+fn status_card_rates_codex_by_its_sandbox() {
+    let home = Home::new().with_codex("");
+    for (sandbox, level) in [
+        ("sandbox_mode = \"read-only\"", None),
+        ("sandbox_mode = \"workspace-write\"", Some("review")),
+        ("", Some("review")),
+        ("sandbox_mode = \"danger-full-access\"", Some("high")),
+    ] {
+        fs::write(
+            home.codex(),
+            format!("approval_policy = \"never\"\n{sandbox}\n"),
+        )
+        .unwrap();
+        let card = card(&home);
+        let problems = card["problems"].as_array().unwrap();
+        let found = problems.iter().find(|p| p["id"] == "no-prompts");
+        assert_eq!(found.and_then(|p| p["level"].as_str()), level, "{sandbox}");
+    }
+}
+
 #[test]
 fn status_line_never_reads_as_clear_when_it_cannot_tell() {
     let home = Home::new();
