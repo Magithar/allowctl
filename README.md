@@ -38,9 +38,9 @@ Make this change? You can undo it anytime with allowctl undo. [y/N]
 
 Answer `y`, then start a new chat in your agent. Changed your mind? `allowctl undo` puts your settings back.
 
-**Prefer to click?** Run `allowctl setup` once, start a new chat in Claude Code or Codex, and say "Use allowctl to make you read-only". See [Use it from your agent](#use-it-from-your-agent).
+**Prefer to click?** Run `allowctl setup` once, start a new chat in Claude Code, Codex, or OpenCode, and say "Use allowctl to make you read-only". See [Use it from your agent](#use-it-from-your-agent).
 
-It works with **Claude Code** and **OpenAI Codex**, with **Gemini CLI** as a preview. It runs only on your computer and needs no account or token. It edits settings; it is not a sandbox, and it tells you what it can't control.
+It works with **Claude Code**, **OpenAI Codex**, and **OpenCode**, with **Gemini CLI** as a preview. It runs only on your computer and needs no account or token. It edits settings; it is not a sandbox, and it tells you what it can't control.
 
 ## What it does
 
@@ -65,13 +65,14 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 | --- | --- | --- | --- |
 | Claude Code | Supported | 2.1.335 (2026-12-24) | A live runtime check on macOS (also passed on 2.1.296, 2026-10-25): after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
 | OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. On 0.172.0 (2026-12-24) only the user-level config was rechecked: after `off`, Codex reported a read-only sandbox. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
+| OpenCode | Supported from 2.2.3 | 2.4.5 (2026-12-24) | The real program on macOS, driven by a scripted local model with `--auto`: after `readonly` and after `off`, file writes, edits, commands, subagents, and an MCP tool were all refused. The `readonly` run used a project whose own settings allowed everything; `undo` returned the file byte for byte. OpenCode 1.x was not run; see [OpenCode](#opencode) |
 | Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
 
 Agent configuration formats change between releases. Newer versions than those listed may add settings that allowctl does not model; those should surface as `INCOMPLETE` or `FAIL`, never `PASS`. Please report any version that behaves differently.
 
 ### Other agents
 
-`scan`, `status`, and `verify` also report other coding agents found on the machine that allowctl does not support yet: Cursor, GitHub Copilot CLI, Grok Build, Windsurf, opencode, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, and Aider. allowctl finds them only by checking whether their default configuration location exists (honoring `CURSOR_CONFIG_DIR`, `COPILOT_HOME`, `GROK_HOME`, and `XDG_CONFIG_HOME`). It never reads or edits their files, so their permissions are not checked, and a `PASS` from `verify` covers only the supported agents. An agent installed somewhere else, or only as an editor extension, is not detected.
+`scan`, `status`, and `verify` also report other coding agents found on the machine that allowctl does not support yet: Cursor, GitHub Copilot CLI, Grok Build, Windsurf, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, and Aider. allowctl finds them only by checking whether their default configuration location exists (honoring `CURSOR_CONFIG_DIR`, `COPILOT_HOME`, `GROK_HOME`, and `XDG_CONFIG_HOME`). It never reads or edits their files, so their permissions are not checked, and a `PASS` from `verify` covers only the supported agents. An agent installed somewhere else, or only as an editor extension, is not detected.
 
 | Platform | Binary | Status |
 | --- | --- | --- |
@@ -157,7 +158,7 @@ allowctl readonly             # let agents look but not touch
 allowctl off                  # the same, and also no web access
 allowctl verify               # check that the restrictions are still in place
 allowctl undo                 # undo the last change; repeat to undo earlier ones
-allowctl setup                # approve changes from inside Claude Code or Codex
+allowctl setup                # approve changes from inside Claude Code, Codex, or OpenCode
 ```
 
 Every change shows a plan and asks first. Add `--dry-run` to only see the plan, `--details` for every rule, file, and check, or `--agent claude` for one agent.
@@ -182,7 +183,7 @@ allowctl off --yes
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
 | `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. |
 | `diff [--json]` | Compare the two most recent scans. |
-| `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code and Codex as an MCP server. |
+| `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code, Codex, and OpenCode as an MCP server. |
 | `serve` | Run a local MCP server so an agent can scan, preview, and, with your approval, restrict. See [Use it from your agent](#use-it-from-your-agent). |
 | `completions <shell>` | Generate bash, zsh, fish, PowerShell, or Elvish completions. |
 
@@ -194,7 +195,7 @@ allowctl off --yes
 allowctl setup
 ```
 
-This connects allowctl to Claude Code and Codex. Start a new session and say "Use allowctl to make you read-only". The agent shows every change first and then asks for your approval; the change is applied only if it still matches what was shown. The approval prompt says in plain words what will change; allowctl writes that text and refuses any other wording.
+This connects allowctl to Claude Code, Codex, and OpenCode. Start a new session and say "Use allowctl to make you read-only". The agent shows every change first and then asks for your approval; the change is applied only if it still matches what was shown. The approval prompt says in plain words what will change; allowctl writes that text and refuses any other wording.
 
 `setup` registers `allowctl serve`, a local MCP server that opens no network port and needs no token. For Claude Code it runs `claude mcp add`, so the `claude` command must be installed. For Codex it adds an `mcp_servers.allowctl` table to `config.toml`, with approval always required for restricting. Run `allowctl setup` again if you move or reinstall allowctl elsewhere. To disconnect, run `claude mcp remove allowctl -s user` or `codex mcp remove allowctl`.
 
@@ -202,7 +203,8 @@ This connects allowctl to Claude Code and Codex. Start a new session and say "Us
 - **Undo from a terminal.** The server has no restore tool and refuses changes that would give access back. Run `allowctl restore`.
 - **It turns itself off.** `off` and `readonly` block MCP tools, including this server.
 - **Results go to your agent's model.** They include file paths, settings, and redacted rule summaries.
-- **Custom locations in Codex.** Codex does not pass every environment variable to MCP servers. `setup` lists the ones you have set (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`); run it again if that changes.
+- **OpenCode.** `setup` sets `allowctl_restrict` to `ask`. OpenCode skips that question when it runs with `--auto`, after you choose "Allow always", or when a project's own settings allow the tool.
+- **Custom locations in Codex.** Codex does not pass every environment variable to MCP servers. `setup` lists the ones you have set (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ALLOWCTL_HOME`); run it again if that changes.
 
 ### Shell completions
 
@@ -217,7 +219,7 @@ For PowerShell, evaluate `allowctl completions powershell | Out-String | Invoke-
 ### Targeting
 
 - Without a target, or with `--all`, a profile applies to every installed supported agent.
-- `--agent claude|codex|gemini` applies it to one agent.
+- `--agent claude|codex|gemini|opencode` applies it to one agent.
 - `--grant <id>` (repeatable) revokes only those grant IDs and does not enforce a profile.
 
 When a grant target is used, `verify` checks only the selected grants and does not report unrelated permissions as violations.
@@ -241,8 +243,20 @@ When a grant target is used, `verify` checks only the selected grants and does n
 | Gemini user policy | shell, writes, delegation, network, MCP denied | shell, writes, delegation, MCP denied |
 | Gemini folder trust checking | enabled | enabled |
 | Gemini trusted folders | reported, not edited | reported, not edited |
+| OpenCode policies | shell, edits, subagents, web, MCP denied | shell, edits, subagents, MCP denied |
 
 Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but never rewritten. MCP tools are denied with `mcp__*`; revoking a project `.mcp.json` server also adds it to `disabledMcpjsonServers` so Claude Code does not start it. Use `allowctl mcp` to inspect server status.
+
+### OpenCode
+
+OpenCode allows almost everything unless told otherwise, so `scan` lists those defaults too. allowctl adds deny entries to `policies` in the global `opencode.json` or `opencode.jsonc` (both, if both exist) and keeps your comments. Global policies outrank project settings, agent settings, saved approvals, and `--auto`. OpenCode 2 picks them up within a moment, even in a chat that is already open; a command already on its way may still finish.
+
+- **OpenCode 1.x ignores policies.** allowctl also writes the older `permission` setting, but a project can override it. When allowctl sees no sign of version 2, `verify` reports `INCOMPLETE`.
+- **Plugins and custom tools** run their own code and are reported as residual access.
+- **Git worktrees and scheduled prompts** are not covered by policies. allowctl hides those tools, but a project can turn them back on.
+- **Organization policy** from the OpenCode Console can lift a global policy, and allowctl cannot see it.
+
+### Gemini CLI
 
 Gemini CLI is restricted through a user-level settings file and an allowctl-managed policy file (`~/.gemini/allowctl-policy.toml`, added to `policyPaths`). Gemini stops loading `~/.gemini/policies/` once `policyPaths` lists anything, so when no other path is configured allowctl also lists that directory, keeping your own policy rules in force. The policy is global to every Gemini project: it denies shell, writes, delegation, and all MCP servers, and it denies network tools for `off` but not `readonly`. This is required because Gemini disables workspace policy files; dangerous project `settings.json` grants are read-only and are shadowed by the user policy. The `allowctl-policy.toml` file is created if `~/.gemini` exists, and `settings.json` is created if missing. Folder trust checking is enabled; `trustedFolders.json` is read but never edited, so a trusted folder remains residual access.
 
@@ -279,6 +293,12 @@ Claude Code:
 - `~/.claude.json` project `allowedTools`/`mcpServers` (read-only)
 - project `.mcp.json` (read-only; enforcement uses permission deny rules and `disabledMcpjsonServers`)
 
+OpenCode:
+
+- `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`: `opencode.json` and `opencode.jsonc` (editable)
+- `opencode.json(c)` and `.opencode/opencode.json(c)` in the working directory and its parents; read-only
+- `opencode.json(c)` at `/etc/opencode/` on Linux, `/Library/Application Support/opencode/` on macOS, or `%ProgramData%\opencode\` on Windows; read-only
+
 Gemini CLI:
 
 - `$GEMINI_CLI_HOME` or `$HOME`, with configuration under `.gemini/` (`~/.gemini`)
@@ -305,7 +325,7 @@ See [docs/tasks.md](docs/tasks.md) for the active roadmap, and [docs/architectur
 
 - Claude Code and Gemini user settings files are created only when the agent's configuration directory already exists. Codex requires an existing writable config. If an installed agent has no usable config location, the policy cannot be enforced and verification fails rather than claiming success.
 - Enterprise managed policy may override local changes; it is reported as residual, not silently overwritten.
-- Agents other than Claude Code, Codex, and Gemini CLI are only detected and named, never read or restricted. See [Other agents](#other-agents).
+- Agents other than Claude Code, Codex, OpenCode, and Gemini CLI are only detected and named, never read or restricted. See [Other agents](#other-agents).
 - Hooks, plugins, extensions, OAuth credentials, sessions, trusted folders, and launch flags remain outside allowctl's control.
 - The Codex adapter models the stable approval/sandbox/MCP/trust settings. Beta permission profiles and per-profile config files are reported as unknown.
 - The Gemini adapter models user/project settings, trusted folders, MCP servers, and TOML policy rules. Workspace policy files are not loaded by Gemini itself; admin policy, extensions, hooks, custom tools, and a trusted folder remain residual.

@@ -1,6 +1,6 @@
 ---
 name: allowctl
-description: Audit, explain, and reduce persistent permissions for local AI coding agents (Claude Code, OpenAI Codex, Gemini CLI) with allowctl. Use when asked to inspect allowed tools or MCP servers, revoke grants, lock down an agent, verify a lockdown, compare scans, or restore prior permissions.
+description: Audit, explain, and reduce persistent permissions for local AI coding agents (Claude Code, OpenAI Codex, OpenCode, Gemini CLI) with allowctl. Use when asked to inspect allowed tools or MCP servers, revoke grants, lock down an agent, verify a lockdown, compare scans, or restore prior permissions.
 license: Apache-2.0
 ---
 
@@ -55,7 +55,7 @@ allowctl mcp --json
 - `scan` is the evidence: permissions, source scope, effective/shadowed state,
   coverage, and unknown access.
 - `mcp` is the MCP inventory: `enabled`, `disabled`, or `blocked`, plus the reason.
-- Add `--agent claude`, `--agent codex`, or `--agent gemini` when the user named one
+- Add `--agent claude`, `--agent codex`, `--agent opencode`, or `--agent gemini` when the user named one
   agent. Do not scan every agent just because `--all` is available.
 - Use `allowctl diff --json` to explain what changed between the two most recent scans.
 

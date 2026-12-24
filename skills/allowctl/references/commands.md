@@ -17,6 +17,7 @@ Agent IDs accepted by `--agent`:
 - `claude` — Claude Code
 - `codex` — OpenAI Codex
 - `gemini` — Gemini CLI
+- `opencode` — OpenCode
 
 ## Read-only inspection
 
@@ -158,7 +159,7 @@ is passed. `--force` can discard unrelated edits and must be an explicit user ch
 
 ### `allowctl setup [--agent claude|codex] [--yes]`
 
-Registers `allowctl serve` as an MCP server in Claude Code and Codex. This changes agent
+Registers `allowctl serve` as an MCP server in Claude Code, Codex, and OpenCode. This changes agent
 configuration, so run it only when the user asks for it.
 
 ### `allowctl serve`

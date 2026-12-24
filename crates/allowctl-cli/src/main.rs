@@ -139,9 +139,11 @@ enum Command {
     },
     #[command(about = "Show what changed since the previous scan")]
     Diff,
-    #[command(about = "Connect allowctl to Claude Code and Codex, to approve changes there")]
+    #[command(
+        about = "Connect allowctl to Claude Code, Codex, and OpenCode, to approve changes there"
+    )]
     Setup {
-        #[arg(long, value_parser = parse_agent, help = "Connect one agent: claude or codex")]
+        #[arg(long, value_parser = parse_agent, help = "Connect one agent: claude, codex, or opencode")]
         agent: Option<AgentId>,
         #[arg(long, help = "Connect without an interactive confirmation")]
         yes: bool,
@@ -510,7 +512,7 @@ fn apply_policy(
     store.save_scan(&report)?;
     if report.installed_agents().next().is_none() {
         return Err(Error::not_found(
-            "nothing to restrict: no installed supported agent was found (Claude Code, Codex, or Gemini CLI)",
+            "nothing to restrict: no installed supported agent was found (Claude Code, Codex, Gemini CLI, or OpenCode)",
         ));
     }
     let prepared = allowctl_policy::build_plan(ctx, &report, profile, &selection)?;

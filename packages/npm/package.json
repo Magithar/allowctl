@@ -19,7 +19,8 @@
     "permissions",
     "claude",
     "codex",
-    "gemini"
+    "gemini",
+    "opencode"
   ],
   "bin": {
     "allowctl": "bin/allowctl.js"

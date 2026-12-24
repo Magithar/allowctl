@@ -27,6 +27,7 @@ Scope rules for every release:
 
 P0 discovery, lockdown, and recovery for Claude Code and Codex (001–024), verified in `docs/p0-audit.md`. Added since then, on PR #2:
 
+- **OpenCode adapter** — scan, `off`, `readonly`, `revoke`, `verify`, `undo`, and `setup`, checked against the real 2.4.5 program.
 - **025** — Gemini CLI adapter (discovery, lockdown, verify, restore). Fixture-tested; shipped as preview.
 - **026** — MCP inventory (`allowctl mcp`), Claude MCP deny coverage, `disabledMcpjsonServers` enforcement.
 - **031** — npm wrapper, six platform packages, shell completions.
@@ -78,12 +79,12 @@ P1 · Prioritize issues reported by early users over this list.
 
 - [ ] **027 — Interactive grant picker.**
 - [ ] **029 — Managed-policy conflict analysis and override reporting.**
-- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. Claude Code 2.1.335 and Codex 0.172.0 connect and list the tools. In a live Claude desktop session (2026-12-24), `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing. `allowctl setup` connects both agents in one step (checked with both real clients). Still needed: the same check in `bypassPermissions` mode and in Codex, Gemini CLI, and slash commands.
+- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. Claude Code 2.1.335 and Codex 0.172.0 connect and list the tools. In a live Claude desktop session (2026-12-24), `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing. `allowctl setup` connects both agents in one step (checked with both real clients), and OpenCode 2.4.5, where `restrict` raised a permission request and changed nothing without an answer. Still needed: the same check in `bypassPermissions` mode and in Codex, Gemini CLI, and slash commands.
 - [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.**
 - [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
 - [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
 - [ ] **E04 — Usability fixes from first feedback.**
-- [x] **E06 — Name unsupported agents instead of ignoring them.** `scan`, `status`, and `verify` list agents found by their default configuration location (Cursor, Copilot CLI, Grok Build, Windsurf, opencode, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, Aider) and say their permissions were not checked. Existence check only; their files are never opened. Full adapters for these agents are future work, starting with Cursor.
+- [x] **E06 — Name unsupported agents instead of ignoring them.** `scan`, `status`, and `verify` list agents found by their default configuration location (Cursor, Copilot CLI, Grok Build, Windsurf, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, Aider) and say their permissions were not checked. Existence check only; their files are never opened. Full adapters for these agents are future work, starting with Cursor.
 - [ ] **E05 — Report the Claude server-managed policy cache as residual only when it holds policy.** Today any `~/.claude/remote-settings.json` makes the result INCOMPLETE; a signed-in session can create it with no policy in it (`docs/p0-audit.md`). Candidate for v0.1 if early users hit it.
 
 ## v1.0 — Stable free release
@@ -112,6 +113,8 @@ Potential Pro, research only (no implementation, no release date):
 - Pursue only if users repeatedly ask for them. Basic permission control and security correctness are never paywalled.
 
 ## Open decisions
+
+- OpenCode 1.x has not been run against allowctl; its behavior is taken from its source (1.19.6).
 
 - Independent human authorization for `restore` and future `grant` is not solved; same-user signals are not trusted.
 - Gemini CLI is superseded upstream by Antigravity CLI; decide whether to keep Gemini support in maintenance mode.

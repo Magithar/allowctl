@@ -63,13 +63,6 @@ const MARKERS: &[Marker] = &[
         path: ".codeium/windsurf",
     },
     Marker {
-        id: "opencode",
-        name: "opencode",
-        env_override: None,
-        base: Base::XdgConfig,
-        path: "opencode",
-    },
-    Marker {
         id: "amp",
         name: "Amp",
         env_override: None,
@@ -201,7 +194,7 @@ mod tests {
         let temp = temp_home();
         let home = temp.path();
         fs::create_dir_all(home.join(".cursor")).unwrap();
-        fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        fs::create_dir_all(home.join(".config/goose")).unwrap();
         fs::write(home.join(".aider.conf.yml"), "").unwrap();
         // An unreadable directory still counts: only its existence is checked.
         fs::create_dir_all(home.join(".grok")).unwrap();
@@ -215,7 +208,7 @@ mod tests {
             .into_iter()
             .map(|agent| agent.id)
             .collect();
-        assert_eq!(found, ["cursor", "grok", "opencode", "aider"]);
+        assert_eq!(found, ["cursor", "grok", "goose", "aider"]);
 
         #[cfg(unix)]
         {

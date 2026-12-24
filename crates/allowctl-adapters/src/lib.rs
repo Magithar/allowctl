@@ -1,6 +1,7 @@
 pub mod claude;
 pub mod codex;
 pub mod gemini;
+pub mod opencode;
 pub mod risk;
 
 use allowctl_core::discovery::DiscoveryContext;
@@ -39,6 +40,7 @@ pub fn adapters() -> Vec<Box<dyn AgentAdapter>> {
         Box::new(claude::ClaudeAdapter),
         Box::new(codex::CodexAdapter),
         Box::new(gemini::GeminiAdapter),
+        Box::new(opencode::OpenCodeAdapter),
     ]
 }
 
@@ -47,5 +49,6 @@ pub fn adapter_for(agent: AgentId) -> Box<dyn AgentAdapter> {
         AgentId::ClaudeCode => Box::new(claude::ClaudeAdapter),
         AgentId::Codex => Box::new(codex::CodexAdapter),
         AgentId::GeminiCli => Box::new(gemini::GeminiAdapter),
+        AgentId::OpenCode => Box::new(opencode::OpenCodeAdapter),
     }
 }

@@ -29,6 +29,10 @@ pub struct DiscoveryContext {
     /// Directory holding Codex system `config.toml`, `managed_config.toml`, and
     /// `requirements.toml`.
     pub codex_system_dir: Option<PathBuf>,
+    /// Global OpenCode configuration directory.
+    pub opencode_dir: PathBuf,
+    /// Machine-wide OpenCode configuration, which outranks everything else.
+    pub opencode_system_dir: Option<PathBuf>,
     /// Login name, for per-user managed-preference profiles.
     pub user_name: Option<String>,
 }
@@ -65,6 +69,16 @@ impl DiscoveryContext {
             .map(PathBuf::from)
             .unwrap_or_else(gemini_system_settings_path);
         let gemini_system_policies_dir = gemini_system_policies_dir();
+        let absolute = |name: &str| {
+            env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let opencode_dir = absolute("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
+            absolute("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| home.join(".config"))
+                .join("opencode")
+        });
         let allowctl_home = env::var_os("ALLOWCTL_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".allowctl"));
@@ -87,6 +101,8 @@ impl DiscoveryContext {
             claude_managed_dir: claude_managed_dir(),
             managed_preferences_dir: managed_preferences_dir(),
             codex_system_dir: codex_system_dir(),
+            opencode_dir,
+            opencode_system_dir: opencode_system_dir(),
             user_name: env::var("USER").ok().filter(|name| !name.is_empty()),
         })
     }
@@ -236,6 +252,21 @@ fn gemini_system_policies_dir() -> PathBuf {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         PathBuf::from("/etc/gemini-cli/policies")
+    }
+}
+
+fn opencode_system_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from("/Library/Application Support/opencode"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        env::var_os("ProgramData").map(|path| PathBuf::from(path).join("opencode"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Some(PathBuf::from("/etc/opencode"))
     }
 }
 

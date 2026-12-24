@@ -6,7 +6,7 @@
 
 ### Assets
 
-- Agent configuration files: Claude `settings*.json`, `~/.claude.json`, project `.mcp.json`; Codex `config.toml`; Gemini `settings.json`, `trustedFolders.json`, `policies/*.toml`, and `allowctl-policy.toml`.
+- Agent configuration files: Claude `settings*.json`, `~/.claude.json`, project `.mcp.json`; Codex `config.toml`; Gemini `settings.json`, `trustedFolders.json`, `policies/*.toml`, and `allowctl-policy.toml`; OpenCode `opencode.json(c)`.
 - Credentials and session material referenced by those files, including MCP environment variables.
 - Snapshot contents, which may contain secrets copied from configuration.
 - The audit trail.
@@ -25,6 +25,7 @@
 | Threat | Mitigation |
 | --- | --- |
 | Scanning mutates configuration | Adapters are read-only; only the policy layer writes, after snapshot and confirmation. |
+| An OpenCode project, `--auto`, or a saved approval re-allows access | allowctl writes deny `policies` to every existing global file; global policies are evaluated after project ones. `verify` fails if a later entry lifts one. Machine-wide policy, Console policy, plugins, and OpenCode 1.x remain residual. |
 | Gemini workspace policy is ignored at runtime | allowctl writes a user-level policy listed in `policyPaths`; workspace policy files are not treated as enforcement. |
 | Adding `policyPaths` silently disables the user's `~/.gemini/policies/` rules | allowctl lists that directory alongside its own file when no other path is configured, verifies it stays listed, and reports the directory as not loaded when a user-chosen `policyPaths` omits it. |
 | Stale or broad Gemini folder trust grants project settings | Trust is parsed with longest-path precedence and reported as residual; allowctl does not widen trust and does not edit `trustedFolders.json`. |

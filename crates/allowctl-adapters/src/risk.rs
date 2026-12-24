@@ -104,7 +104,7 @@ pub fn classify_rule(raw: &str) -> RiskAssessment {
         ),
         "webfetch" | "websearch" | "web_search" | "browser" | "fetch" | "web_fetch"
         | "google_web_search" | "webfetchtool" | "googlesearchtool" => classify_network(specifier),
-        "task" | "agent" | "workflow" | "dispatch" | "delegate" | "invoke_agent"
+        "task" | "agent" | "subagent" | "workflow" | "dispatch" | "delegate" | "invoke_agent"
         | "complete_task" => RiskAssessment::new(
             RiskLevel::High,
             RiskCategory::AgentDelegation,
@@ -478,7 +478,14 @@ pub fn is_mcp_tool(tool: &str) -> bool {
 pub fn is_delegation_tool(tool: &str) -> bool {
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "task" | "agent" | "workflow" | "dispatch" | "delegate" | "invoke_agent" | "complete_task"
+        "task"
+            | "agent"
+            | "subagent"
+            | "workflow"
+            | "dispatch"
+            | "delegate"
+            | "invoke_agent"
+            | "complete_task"
     )
 }
 

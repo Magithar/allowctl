@@ -2,6 +2,7 @@ pub mod discovery;
 pub mod error;
 pub mod fsutil;
 pub mod id;
+pub mod jsonc;
 pub mod models;
 pub mod others;
 pub mod redact;
