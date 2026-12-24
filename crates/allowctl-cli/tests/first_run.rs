@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[cfg(unix)]
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
