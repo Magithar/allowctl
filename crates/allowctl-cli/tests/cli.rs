@@ -271,47 +271,20 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     assert!(codex.contains("enabled = false"));
     assert!(codex.contains("trust_level = \"untrusted\""));
 
-    assert_eq!(
-        fs::metadata(fixture.state.join("snapshots"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
     let snapshots = fixture.snapshots();
     assert_eq!(snapshots.len(), 1);
-    let snapshot = &snapshots[0];
-    assert_eq!(
-        fs::metadata(snapshot).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(snapshot.join("files"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(snapshot.join("manifest.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    let stored = fs::read_dir(snapshot.join("files"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    assert_eq!(
-        fs::metadata(stored).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    // Windows keeps them private by where they are: inside the user's profile.
+    #[cfg(unix)]
+    {
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let snapshot = &snapshots[0];
+        let stored = fs::read_dir(snapshot.join("files")).unwrap().next();
+        assert_eq!(mode(&fixture.state.join("snapshots")), 0o700);
+        assert_eq!(mode(snapshot), 0o700);
+        assert_eq!(mode(&snapshot.join("files")), 0o700);
+        assert_eq!(mode(&snapshot.join("manifest.json")), 0o600);
+        assert_eq!(mode(&stored.unwrap().unwrap().path()), 0o600);
+    }
 
     let verify = fixture.run(&["verify", "--details"]);
     assert_eq!(verify.status.code(), Some(2));
