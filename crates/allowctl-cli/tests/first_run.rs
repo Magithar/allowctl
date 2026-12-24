@@ -339,6 +339,25 @@ fn status_card_never_calls_skipped_settings_fine() {
 }
 
 #[test]
+fn status_card_takes_an_unlisted_gemini_folder_as_normal() {
+    let home = Home::new();
+    fs::write(home.root.join(".claude/settings.json"), "{}").unwrap();
+    let gemini = home.root.join(".gemini");
+    fs::create_dir_all(&gemini).unwrap();
+    let on = r#"{"security":{"folderTrust":{"enabled":true}}}"#;
+    fs::write(gemini.join("settings.json"), on).unwrap();
+    let trust = |text: &str| fs::write(gemini.join("trustedFolders.json"), text).unwrap();
+    // A folder the user hasn't listed is one Gemini doesn't trust: nothing to fix.
+    trust(r#"{"/somewhere/else":"TRUST_FOLDER"}"#);
+    let listed = card(&home);
+    assert!(problems(&listed).is_empty(), "{listed}");
+    assert_eq!(fact(&listed, "Gemini", "Files"), "asks first");
+    // A list allowctl can't read still counts.
+    trust("{not json");
+    assert_eq!(card(&home)["problems"][0]["id"], "unreadable");
+}
+
+#[test]
 fn status_card_says_when_hooks_run() {
     let home = Home::new();
     let hooks = r#"{"hooks":{"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"/secret/x"}]}]}}"#;
