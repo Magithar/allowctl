@@ -8,6 +8,7 @@ or network access.
 | Option | Meaning |
 | --- | --- |
 | `--json` | Print structured JSON. May appear before or after the subcommand. |
+| `--details` | Print every rule, file path, and check instead of the plain summary. Ignored with `--json`. |
 | `--help` | Show help for the command. |
 | `--version` | Print the installed version. |
 
@@ -78,7 +79,8 @@ Prints a completion script to stdout. It does not read configuration or create s
 ## Mutating commands
 
 Every mutation requires `--yes` in a non-interactive session. `--yes` is a prompt
-suppression flag, not user authorization. Always dry-run first.
+suppression flag, not user authorization. Always dry-run first. Without `--all` or
+`--agent`, `off` and `readonly` change every installed agent: always name the target.
 
 ### `allowctl off --all|--agent <id> [--dry-run] [--yes]`
 
@@ -153,6 +155,18 @@ ask the user.
 
 Restore refuses to overwrite files that changed after the snapshot unless `--force`
 is passed. `--force` can discard unrelated edits and must be an explicit user choice.
+
+### `allowctl setup [--agent claude|codex] [--yes]`
+
+Registers `allowctl serve` as an MCP server in Claude Code and Codex. This changes agent
+configuration, so run it only when the user asks for it.
+
+### `allowctl serve`
+
+Runs a local MCP server with `scan`, `preview`, `restrict`, and `verify`. The agent
+starts it; do not run it in a shell. If these tools are available, prefer them to shell
+commands. Show the user the `preview` result before calling `restrict` with its
+`plan_id` and `what_will_change`, both copied exactly. There is no restore tool: tell the user to run `allowctl restore`.
 
 ## Standard safe sequence
 

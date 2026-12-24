@@ -233,6 +233,18 @@ impl Store {
         Ok(snapshot)
     }
 
+    /// Remove a snapshot whose operation wrote nothing.
+    pub fn discard_snapshot(&self, snapshot: &Snapshot) -> Result<()> {
+        let dir = self.snapshots_dir().join(&snapshot.id);
+        if !safe_component(&snapshot.id) {
+            return Err(Error::unsafe_path(
+                dir,
+                "snapshot id is not a safe path component",
+            ));
+        }
+        fs::remove_dir_all(&dir).map_err(|error| Error::io(&dir, error))
+    }
+
     pub fn load_snapshot(&self, id: &str) -> Result<Snapshot> {
         if !safe_component(id) {
             return Err(Error::unsafe_path(
@@ -287,6 +299,12 @@ impl Store {
     /// covering the same files, was restored after it was taken. A snapshot left
     /// by an operation that wrote nothing has nothing to undo and is skipped.
     pub fn latest_unrestored_snapshot(&self) -> Result<Option<Snapshot>> {
+        Ok(self.unrestored_snapshots()?.into_iter().next())
+    }
+
+    /// Every snapshot that a chain of plain `restore`s would use, newest first.
+    pub fn unrestored_snapshots(&self) -> Result<Vec<Snapshot>> {
+        let mut unrestored = Vec::new();
         let restores: Vec<RestoreReceipt> = self.read_all(&self.restores_dir())?;
         let applied: Vec<String> = self
             .receipts()?
@@ -314,9 +332,9 @@ impl Store {
             if undone || (!applied.contains(&snapshot.id) && matches_disk(&snapshot)?) {
                 continue;
             }
-            return Ok(Some(snapshot));
+            unrestored.push(snapshot);
         }
-        Ok(None)
+        Ok(unrestored)
     }
 
     pub fn snapshot_file_bytes(&self, snapshot: &Snapshot, file: &SnapshotFile) -> Result<Vec<u8>> {

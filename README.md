@@ -1,8 +1,46 @@
 # allowctl
 
-`allowctl` discovers the persistent permissions granted to local AI coding agents, reports their risk, and safely restricts them. It is built for the common case where a developer has accumulated broad "always allow" rules for Claude Code, OpenAI Codex, or Gemini CLI and cannot easily see or revoke them.
+AI coding agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission.
 
-The first release supports **Claude Code** and **OpenAI Codex**, with **Gemini CLI** as a preview. See [Compatibility](#compatibility).
+`allowctl` shows what your agents can do without asking you, and can switch them to look-but-don't-touch. You can undo it anytime.
+
+It is not on npm yet, so you need [Rust](https://rustup.rs) for now. Open a terminal and install it:
+
+```sh
+cargo install --locked --git https://github.com/Magithar/allowctl allowctl
+```
+
+Then run:
+
+```sh
+allowctl
+```
+
+If it says `command not found`, run this once and try again (on macOS; on Linux, use `~/.bashrc`):
+
+```sh
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
+```
+
+You will see something like this:
+
+```text
+Claude Code
+  Can do this without asking you:
+    ! Run any command on this computer
+    ! Use the connected github tools (MCP)
+    - Open docs.example.com
+
+Want them to look but not touch? allowctl can make them read-only until you undo it.
+...
+Make this change? You can undo it anytime with allowctl undo. [y/N]
+```
+
+Answer `y`, then start a new chat in your agent. Changed your mind? `allowctl undo` puts your settings back.
+
+**Prefer to click?** Run `allowctl setup` once, start a new chat in Claude Code or Codex, and say "Use allowctl to make you read-only". See [Use it from your agent](#use-it-from-your-agent).
+
+It works with **Claude Code** and **OpenAI Codex**, with **Gemini CLI** as a preview. It runs only on your computer and needs no account or token. It edits settings; it is not a sandbox, and it tells you what it can't control.
 
 ## What it does
 
@@ -25,7 +63,7 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 
 | Agent | Status | Last tested version | Evidence |
 | --- | --- | --- | --- |
-| Claude Code | Supported | 2.1.296 (2026-10-25) | A live runtime check on macOS against the v0.1 candidate: after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
+| Claude Code | Supported | 2.1.335 (2026-12-24) | A live runtime check on macOS (also passed on 2.1.296, 2026-10-25): after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
 | OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. On 0.172.0 (2026-12-24) only the user-level config was rechecked: after `off`, Codex reported a read-only sandbox. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
 | Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
 
@@ -66,7 +104,13 @@ xattr -d com.apple.quarantine ./allowctl
 From source:
 
 ```sh
-cargo install --path crates/allowctl-cli
+cargo install --locked --path crates/allowctl-cli
+```
+
+Cargo installs to `~/.cargo/bin`. If your shell then says `command not found: allowctl`, add that folder to your `PATH`, for example in `~/.zshrc`:
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
 ### Agent Skill
@@ -105,29 +149,31 @@ Build npm tarballs for one or more Rust targets:
 ./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-gnu
 ```
 
-## Quick start
+## Everyday commands
 
 ```sh
-allowctl scan --all               # inspect every installed supported agent
-allowctl status                   # compact risk table
-allowctl off --all --dry-run      # show every proposed edit, write nothing
-allowctl off --all                # interactive confirmation, then apply
-allowctl verify                   # check the applied policy
-allowctl restore --snapshot <id>  # return to the pre-apply snapshot
-allowctl restore                  # or undo the latest change; repeat to undo earlier ones
+allowctl                      # see what your agents can do, and offer to make them read-only
+allowctl readonly             # let agents look but not touch
+allowctl off                  # the same, and also no web access
+allowctl verify               # check that the restrictions are still in place
+allowctl undo                 # undo the last change; repeat to undo earlier ones
+allowctl setup                # approve changes from inside Claude Code or Codex
 ```
+
+Every change shows a plan and asks first. Add `--dry-run` to only see the plan, `--details` for every rule, file, and check, or `--agent claude` for one agent.
 
 Non-interactive use requires `--yes`:
 
 ```sh
-allowctl off --all --yes
+allowctl off --yes
 ```
 
 ### Commands
 
 | Command | Purpose |
 | --- | --- |
-| `scan [--all] [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
+| *(none)* | Show what your agents can do. In a terminal, offer to make them read-only. |
+| `scan [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
 | `status [--json]` | Summarized table and highest-risk grants. |
 | `mcp [--agent <id>] [--json]` | Inventory MCP servers with enabled, disabled, or blocked status. |
 | `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
@@ -136,9 +182,27 @@ allowctl off --all --yes
 | `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
 | `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. |
 | `diff [--json]` | Compare the two most recent scans. |
+| `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code and Codex as an MCP server. |
+| `serve` | Run a local MCP server so an agent can scan, preview, and, with your approval, restrict. See [Use it from your agent](#use-it-from-your-agent). |
 | `completions <shell>` | Generate bash, zsh, fish, PowerShell, or Elvish completions. |
 
-`--json` is a global flag and may appear before or after the subcommand.
+`--json` and `--details` are global flags and may appear before or after the subcommand.
+
+### Use it from your agent
+
+```sh
+allowctl setup
+```
+
+This connects allowctl to Claude Code and Codex. Start a new session and say "Use allowctl to make you read-only". The agent shows every change first and then asks for your approval; the change is applied only if it still matches what was shown. The approval prompt says in plain words what will change; allowctl writes that text and refuses any other wording.
+
+`setup` registers `allowctl serve`, a local MCP server that opens no network port and needs no token. For Claude Code it runs `claude mcp add`, so the `claude` command must be installed. For Codex it adds an `mcp_servers.allowctl` table to `config.toml`, with approval always required for restricting. Run `allowctl setup` again if you move or reinstall allowctl elsewhere. To disconnect, run `claude mcp remove allowctl -s user` or `codex mcp remove allowctl`.
+
+- **Approval.** Claude Code is told to ask a person on every `restrict` call, including in `bypassPermissions` mode. That prompt is enforced by the agent, not by allowctl.
+- **Undo from a terminal.** The server has no restore tool and refuses changes that would give access back. Run `allowctl restore`.
+- **It turns itself off.** `off` and `readonly` block MCP tools, including this server.
+- **Results go to your agent's model.** They include file paths, settings, and redacted rule summaries.
+- **Custom locations in Codex.** Codex does not pass every environment variable to MCP servers. `setup` lists the ones you have set (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `ALLOWCTL_HOME`); run it again if that changes.
 
 ### Shell completions
 
@@ -152,7 +216,7 @@ For PowerShell, evaluate `allowctl completions powershell | Out-String | Invoke-
 
 ### Targeting
 
-- `--all` applies the profile to every installed supported agent.
+- Without a target, or with `--all`, a profile applies to every installed supported agent.
 - `--agent claude|codex|gemini` applies it to one agent.
 - `--grant <id>` (repeatable) revokes only those grant IDs and does not enforce a profile.
 

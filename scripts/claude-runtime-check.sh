@@ -418,7 +418,7 @@ if [[ "$(files control)" != "write bash" ]]; then
 fi
 # Show the verdict and any residual items (redacted by allowctl).
 cp "$home/.claude/settings.json" "$root/settings.before"
-(cd "$project" && isolated "$allowctl" readonly --agent claude --yes) |
+(cd "$project" && isolated "$allowctl" readonly --agent claude --yes --details) |
   grep -E "outside allowctl's control|^ {11}/|^(PASS|INCOMPLETE|FAIL)"
 # What the signed-in session left in the test home (names only), to explain a
 # residual item: synced plugins, a server-managed policy cache, and so on.
@@ -446,7 +446,7 @@ else
   echo "restore: settings.json differs from before readonly; off was not tested"
   exit 2
 fi
-(cd "$project" && isolated "$allowctl" off --agent claude --yes) |
+(cd "$project" && isolated "$allowctl" off --agent claude --yes --details) |
   grep -E "outside allowctl's control|^ {11}/|^(PASS|INCOMPLETE|FAIL)"
 restricted_runs "off-"
 

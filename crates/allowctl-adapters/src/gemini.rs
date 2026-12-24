@@ -649,7 +649,7 @@ fn scan_gemini(ctx: &DiscoveryContext) -> Result<AgentScan> {
         ));
     }
 
-    let installed = ctx.gemini_dir.exists() || sources.iter().any(|source| source.exists);
+    let installed = is_gemini_dir(&ctx.gemini_dir) || sources.iter().any(|source| source.exists);
     if installed {
         unknown_access.push(UnknownAccess::new(
             "Gemini credentials, existing sessions, and upstream account permissions",
@@ -949,6 +949,19 @@ fn set_effective(
         setting_sources.insert(key.to_string(), source.path.clone());
         setting_precedence.insert(key.to_string(), source.precedence);
     }
+}
+
+/// Antigravity keeps its data in `~/.gemini` too, so a directory holding nothing
+/// else is not a Gemini CLI installation.
+fn is_gemini_dir(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return dir.exists();
+    };
+    let names: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
+    names.is_empty()
+        || names
+            .iter()
+            .any(|name| !name.to_string_lossy().starts_with("antigravity"))
 }
 
 fn gemini_rule(
@@ -1467,7 +1480,15 @@ fn plan_gemini(
             summaries.push("enabled folder trust checking".to_string());
             changes = true;
         }
-        if set_object_string(&mut value, "/general/defaultApprovalMode", "default")? {
+        // `plan` is stricter than `default`; never loosen it.
+        let approval_mode = match value
+            .pointer("/general/defaultApprovalMode")
+            .and_then(Value::as_str)
+        {
+            Some("plan") => "plan",
+            _ => "default",
+        };
+        if set_object_string(&mut value, "/general/defaultApprovalMode", approval_mode)? {
             summaries.push("set general.defaultApprovalMode = default".to_string());
             changes = true;
         }
@@ -1516,7 +1537,7 @@ fn plan_gemini(
         plan.checks.push(Check::JsonValueEquals {
             path: settings_path.clone(),
             pointer: "/general/defaultApprovalMode".to_string(),
-            expected: json!("default"),
+            expected: json!(approval_mode),
         });
     } else {
         for rule in &selected {

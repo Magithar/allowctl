@@ -86,7 +86,8 @@ needed to identify a grant.
 `revoke` is surgical but does not establish a lasting profile. A profile (`off` or
 `readonly`) is the durable option. Do not combine `--grant` with `--all` or `--agent`.
 
-Prefer the current working directory or a named agent over `--all`. Use `--all` only
+`off` and `readonly` without a target change **every** installed agent, so always pass
+`--agent` or an approved `--all`. Prefer a named agent over `--all`. Use `--all` only
 when the user explicitly asked to change every installed agent.
 
 ## Phase 3 — Dry-run and confirm

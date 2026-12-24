@@ -1,0 +1,431 @@
+//! The default output: what agents can do, in everyday words. `--details`
+//! prints the full reports in `output` instead.
+
+use allowctl_core::models::{
+    AgentId, AgentScan, Effect, PermissionRule, Profile, RiskCategory, RiskLevel, ScanReport,
+};
+
+use allowctl_policy::{PreparedPlan, VerifyReport};
+
+use crate::output::{safe, unsupported_names};
+
+const MAX_NAMES: usize = 6;
+const MAX_ITEMS: usize = 10;
+
+pub fn print_scan(report: &ScanReport) {
+    let mut any_high = false;
+    for scan in report.installed_agents() {
+        say!("{}", scan.agent.display_name());
+        let allowed = abilities(scan, Effect::Allow);
+        let asked = abilities(scan, Effect::Ask);
+        let unreadable: Vec<String> = scan.warnings.iter().filter_map(|w| unreadable(w)).collect();
+        for problem in &unreadable {
+            say!("  ! allowctl can't read {}", safe(problem));
+        }
+        if allowed.is_empty() && !unreadable.is_empty() {
+            say!("  So it can't tell what this agent may do.");
+        } else if allowed.is_empty() {
+            say!("  Nothing is pre-approved in its settings.");
+        } else {
+            say!("  Can do this without asking you:");
+            for (text, high) in &allowed {
+                any_high |= high;
+                say!("    {} {}", if *high { "!" } else { "-" }, safe(text));
+            }
+        }
+        if !asked.is_empty() {
+            say!("  Asks you first:");
+            for (text, _) in &asked {
+                say!("    - {}", safe(text));
+            }
+        }
+        for (label, pool) in [
+            ("Connected tools (MCP)", "mcp_server"),
+            ("Plugins", "plugin"),
+        ] {
+            let names: Vec<String> = scan
+                .grants()
+                .filter(|rule| rule.pool == pool)
+                .map(|rule| inner(&rule.display).unwrap_or(&rule.display))
+                // `name@marketplace`
+                .map(|name| name.split('@').next().unwrap_or(name).to_string())
+                .collect();
+            if !names.is_empty() {
+                say!("  {label}: {}", safe(&list(&names)));
+            }
+        }
+        for warning in scan
+            .warnings
+            .iter()
+            .filter(|w| unreadable_path(w).is_none())
+        {
+            say!("  Note: {}", safe(warning));
+        }
+        say!();
+    }
+    if report.installed_agents().next().is_none() {
+        say!("allowctl found no Claude Code, Codex, or Gemini CLI settings, so there is nothing to restrict.\n");
+    }
+    if any_high {
+        say!("! can do real damage if something goes wrong.");
+    }
+    if !report.unsupported_agents.is_empty() {
+        say!(
+            "Also found, but not checked: {}.",
+            unsupported_names(report)
+        );
+    }
+    let unknown: usize = report
+        .installed_agents()
+        .map(|scan| scan.coverage.unknown_access.len())
+        .sum();
+    if unknown > 0 {
+        say!(
+            "allowctl can't control everything, such as your logins or chats already open. \
+             Full list ({unknown}): allowctl scan --details"
+        );
+    }
+}
+
+pub fn has_unreadable_settings(report: &ScanReport) -> bool {
+    report
+        .installed_agents()
+        .flat_map(|scan| &scan.warnings)
+        .any(|warning| unreadable_path(warning).is_some())
+}
+
+/// Splits an adapter's "could not parse <path>: <why>" warning.
+fn unreadable_path(warning: &str) -> Option<(&str, &str)> {
+    warning
+        .strip_prefix("could not parse ")
+        .or_else(|| warning.strip_prefix("could not read "))?
+        .split_once(": ")
+}
+
+fn unreadable(warning: &str) -> Option<String> {
+    let (path, why) = unreadable_path(warning)?;
+    // Some errors open with the path again.
+    let why = why
+        .strip_prefix(path)
+        .map_or(why, |rest| rest.trim_start_matches(": "));
+    Some(format!("{path} ({why})"))
+}
+
+/// What the agent's settings let it do, riskiest first, and whether it is high risk.
+fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
+    let mut found: Vec<(String, RiskLevel)> = Vec::new();
+    let mut add = |text: String, level: RiskLevel| match found.iter_mut().find(|(t, _)| *t == text)
+    {
+        Some((_, known)) if known.rank() < level.rank() => *known = level,
+        Some(_) => {}
+        None => found.push((text, level)),
+    };
+    if effect == Effect::Allow {
+        if let Some((text, level)) = mode_ability(scan) {
+            add(text.to_string(), level);
+        }
+    }
+
+    let mut commands: Vec<(String, bool)> = Vec::new();
+    for rule in scan.grants().filter(|rule| rule.effect == effect) {
+        match rule.pool.as_str() {
+            // Shown on their own line: being connected is not being pre-approved.
+            "mcp_server" | "plugin" => continue,
+            // Gemini's list of available tools, which still ask.
+            "core" => continue,
+            _ => {}
+        }
+        if is_shell(rule) {
+            match inner(&rule.display) {
+                None | Some("" | "*" | "**") => add(
+                    "Run any command on this computer".to_string(),
+                    rule.risk.level,
+                ),
+                Some(command) => {
+                    let name = command.split_whitespace().next().unwrap_or_default();
+                    let name = name.trim_end_matches(":*");
+                    // A rule can open with a redirect or a pattern, not a program.
+                    let named = name.starts_with(|first: char| first.is_ascii_alphabetic());
+                    let name = if named { name } else { "…" }.to_string();
+                    let high = is_high(rule.risk.level);
+                    match commands.iter_mut().find(|(known, _)| *known == name) {
+                        Some((_, known)) => *known |= high,
+                        None => commands.push((name, high)),
+                    }
+                }
+            }
+        } else {
+            add(describe(rule), rule.risk.level);
+        }
+    }
+    // Risky commands get their own line, so harmless ones are not marked too.
+    for (high, level) in [(true, RiskLevel::High), (false, RiskLevel::Low)] {
+        let mut names: Vec<String> = commands
+            .iter()
+            .filter(|(_, known)| *known == high)
+            .map(|(name, _)| name.clone())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let unnamed = names.iter().any(|name| name == "…");
+        names.retain(|name| name != "…");
+        let text = match (names.is_empty(), unnamed) {
+            (true, _) => "Run certain other commands".to_string(),
+            (false, false) => format!("Run certain commands: {}", list(&names)),
+            (false, true) => format!("Run certain commands: {}, and others", names.join(", ")),
+        };
+        add(text, level);
+    }
+    // A narrower line adds nothing next to the broad one.
+    for (broad, narrow) in [
+        ("Run any command on this computer", "Run certain "),
+        ("Change files", "Change files in "),
+        ("Open any website", "Open "),
+    ] {
+        if found.iter().any(|(text, _)| text == broad) {
+            found.retain(|(text, _)| text == broad || !text.starts_with(narrow));
+        }
+    }
+    found.sort_by_key(|(_, level)| std::cmp::Reverse(level.rank()));
+    found
+        .into_iter()
+        .map(|(text, level)| (text, is_high(level)))
+        .collect()
+}
+
+fn is_high(level: RiskLevel) -> bool {
+    matches!(level, RiskLevel::Critical | RiskLevel::High)
+}
+
+/// Modes that approve things on their own are settings, not permission rules.
+fn mode_ability(scan: &AgentScan) -> Option<(&'static str, RiskLevel)> {
+    let key = match scan.agent {
+        AgentId::ClaudeCode => "defaultMode",
+        AgentId::GeminiCli => "defaultApprovalMode",
+        AgentId::Codex => return None,
+    };
+    match scan.settings.get(key)?.as_str() {
+        "default" | "plan" | "dontAsk" => None,
+        "acceptEdits" | "auto_edit" => Some(("Change files", RiskLevel::High)),
+        "bypassPermissions" | "yolo" => Some((
+            "Do anything: its mode skips permission prompts",
+            RiskLevel::Critical,
+        )),
+        "auto" => Some((
+            "Decide for itself what needs your approval (auto mode)",
+            RiskLevel::High,
+        )),
+        _ => Some((
+            "Follow a permission mode allowctl doesn't know",
+            RiskLevel::High,
+        )),
+    }
+}
+
+fn is_shell(rule: &PermissionRule) -> bool {
+    matches!(
+        rule.tool.to_ascii_lowercase().as_str(),
+        "bash" | "powershell" | "shell" | "run_shell_command"
+    )
+}
+
+fn describe(rule: &PermissionRule) -> String {
+    let target = inner(&rule.display).filter(|text| !matches!(*text, "" | "*" | "**" | "domain:*"));
+    let fallback = || format!("Use {}", rule.display);
+    match rule.pool.as_str() {
+        "approval_policy" => {
+            return match target {
+                Some("never") => "Run commands",
+                Some("on-failure") => "Run commands, and ask you only if one fails",
+                Some("on-request") => "Decide for itself when to ask you",
+                _ => return format!("Follow {}", rule.display),
+            }
+            .to_string()
+        }
+        "sandbox_mode" => {
+            return match target {
+                Some("danger-full-access") => "Change anything on this computer (no sandbox)",
+                Some("workspace-write") => "Change files in the project",
+                Some("read-only") => "Run commands that can't change files",
+                _ => return format!("Follow {}", rule.display),
+            }
+            .to_string()
+        }
+        "network_access" => return "Use the internet from commands".to_string(),
+        "writable_root" => {
+            return format!(
+                "Change files in {}",
+                target.map_or("another folder", folder)
+            )
+        }
+        "trust_level" => return "Load settings from projects you trusted".to_string(),
+        "exec_policy_rules" => return "Follow your Codex command rules files".to_string(),
+        "profile_override" => {
+            return format!("Use looser settings with --profile ({})", rule.display)
+        }
+        _ => {}
+    }
+    match rule.risk.category {
+        RiskCategory::FileWrite => match target {
+            None => "Change files".to_string(),
+            Some(path) => format!("Change files in {}", folder(path)),
+        },
+        RiskCategory::FileRead => match target {
+            None => "Read files".to_string(),
+            Some(path) => format!("Read files in {}", folder(path)),
+        },
+        RiskCategory::CredentialAccess => match target {
+            None => fallback(),
+            Some(path) => format!("Read secrets in {}", folder(path)),
+        },
+        RiskCategory::NetworkEgress if rule.tool.to_ascii_lowercase().contains("search") => {
+            "Search the web".to_string()
+        }
+        RiskCategory::NetworkEgress => match target {
+            None => "Open any website".to_string(),
+            Some(site) => format!("Open {}", site.trim_start_matches("domain:")),
+        },
+        RiskCategory::AgentDelegation => "Start other agents".to_string(),
+        RiskCategory::McpServer => {
+            let server = target
+                .and_then(|text| text.strip_prefix("mcp__"))
+                .and_then(|text| text.split("__").next())
+                .filter(|name| !name.is_empty() && *name != "*");
+            match server {
+                Some(server) => format!("Use the connected {server} tools (MCP)"),
+                None => fallback(),
+            }
+        }
+        _ => fallback(),
+    }
+}
+
+/// A path pattern as a person would write it: `//tmp/**` is `/tmp`.
+fn folder(pattern: &str) -> &str {
+    if pattern.contains('…') {
+        return "one or more folders (names hidden in case they're private)";
+    }
+    let path = pattern.strip_suffix("/**").unwrap_or(pattern);
+    // Claude Code marks an absolute path with a second slash.
+    if path.starts_with("//") {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+/// `x` in a redacted summary such as `Tool(x)`.
+fn inner(display: &str) -> Option<&str> {
+    display.split_once('(')?.1.strip_suffix(')')
+}
+
+fn list(names: &[String]) -> String {
+    if names.len() <= MAX_NAMES {
+        return names.join(", ");
+    }
+    format!(
+        "{}, and {} more",
+        names[..MAX_NAMES].join(", "),
+        names.len() - MAX_NAMES
+    )
+}
+
+pub fn print_plan(prepared: &PreparedPlan) {
+    let edit = &prepared.edit;
+    if edit.actions.is_empty() {
+        if edit.already_compliant {
+            say!("Already restricted; nothing to change.");
+        } else {
+            say!("allowctl found nothing it can change.");
+        }
+    } else {
+        say!("What will change:");
+        for line in changes(prepared) {
+            say!("  {line}");
+        }
+        say!(
+            "\nThis edits {} settings file{}, and saves a copy first.",
+            edit.actions.len(),
+            if edit.actions.len() == 1 { "" } else { "s" }
+        );
+    }
+    for warning in &edit.warnings {
+        say!("Note: {}", safe(warning));
+    }
+}
+
+/// One line per distinct effect, naming the agents it applies to.
+pub fn changes(prepared: &PreparedPlan) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for agent in &prepared.edit.agents {
+        let effect = effect(*agent, prepared.edit.profile);
+        match groups.iter_mut().find(|(known, _)| *known == effect) {
+            Some((_, names)) => names.push(agent.display_name()),
+            None => groups.push((effect, vec![agent.display_name()])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(effect, names)| format!("{}: {effect}", names.join(" and ")))
+        .collect()
+}
+
+fn effect(agent: AgentId, profile: Profile) -> &'static str {
+    match (agent, profile) {
+        (AgentId::Codex, _) => {
+            "can't change files or use the internet from commands unless you approve, and can't use connected tools (MCP)"
+        }
+        (_, Profile::ReadOnly) => {
+            "can still read files and use the web, but can't run commands, change files, start other agents, or use connected tools (MCP)"
+        }
+        (_, Profile::Off) => {
+            "can still read files, but can't run commands, change files, use the web, start other agents, or use connected tools (MCP)"
+        }
+    }
+}
+
+pub fn print_verify(report: &VerifyReport) {
+    if report.passed() {
+        say!("PASS: the restrictions are in place.");
+    } else if report.control_failures() == 0 {
+        say!(
+            "INCOMPLETE: the restrictions are in place, but these are outside allowctl's control:"
+        );
+    } else {
+        say!("FAIL: some restrictions are not in place:");
+        for check in report.checks.iter().filter(|check| !check.passed) {
+            say!("  - {}: {}", safe(&check.description), safe(&check.detail));
+        }
+    }
+    for violation in report.violations.iter().take(MAX_ITEMS) {
+        say!(
+            "  - {}: {}",
+            violation.agent.display_name(),
+            safe(&everyday(&violation.description))
+        );
+    }
+    if report.violations.len() > MAX_ITEMS {
+        say!(
+            "  ... and {} more: allowctl verify --details",
+            report.violations.len() - MAX_ITEMS
+        );
+    }
+    if !report.scan.unsupported_agents.is_empty() {
+        say!(
+            "Not checked (unsupported): {}.",
+            unsupported_names(&report.scan)
+        );
+    }
+}
+
+/// A violation without its grant id and "(s)" plurals.
+fn everyday(description: &str) -> String {
+    let text = match description.rsplit_once(" [") {
+        Some((text, id)) if id.ends_with(']') => text,
+        _ => description,
+    };
+    let plural = if text.starts_with("1 ") { "" } else { "s" };
+    text.replace("(s)", plural)
+        .replace("can act outside the applied policy", "can still run")
+}

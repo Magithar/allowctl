@@ -9,7 +9,20 @@ macro_rules! println {
     };
 }
 
+/// `println!` for prose: wraps at whole words to fit the terminal.
+macro_rules! say {
+    () => {
+        crate::write_stdout("\n")
+    };
+    ($($arg:tt)*) => {
+        crate::write_stdout(&format!("{}\n", crate::wrapped(&format!($($arg)*))))
+    };
+}
+
 mod output;
+mod plain;
+mod serve;
+mod setup;
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -31,37 +44,40 @@ use output::{
 #[command(
     name = "allowctl",
     version,
-    about = "Discover and restrict the permissions granted to AI coding agents",
-    long_about = "allowctl scans local AI agent configuration, reports persistent permissions and \
-risk, and can safely restrict them with snapshots and verification. It does not revoke OAuth \
-credentials, sessions, or access outside the configuration files it manages."
+    about = "See what your AI coding agents can do, and make them read-only",
+    after_help = "Run allowctl on its own to get started.",
+    long_about = "See what your AI coding agents can do without asking you, and make them read-only. \
+allowctl shows each change first and can undo it. It edits settings files only: it does not sign \
+you out, stop running sessions, or act as a sandbox."
 )]
 struct Cli {
     #[arg(long, global = true, help = "Emit machine-readable JSON")]
     json: bool,
+    #[arg(long, global = true, help = "Show rules, file paths, and every check")]
+    details: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Discover permissions across installed agents")]
+    #[command(about = "Show what your agents can do")]
     Scan {
         #[arg(long, help = "Scan every supported agent")]
         all: bool,
         #[arg(long, value_parser = parse_agent, help = "Scan one agent")]
         agent: Option<AgentId>,
     },
-    #[command(about = "Show a summarized access and risk report")]
+    #[command(about = "Show a compact risk table")]
     Status,
-    #[command(about = "Inventory MCP servers and their enforcement status")]
+    #[command(about = "List connected tools (MCP servers)")]
     Mcp {
         #[arg(long, value_parser = parse_agent, help = "Inspect one agent")]
         agent: Option<AgentId>,
     },
-    #[command(about = "Restrict supported permissions")]
+    #[command(about = "Like readonly, and also no web access")]
     Off {
-        #[arg(long, help = "Restrict every installed supported agent")]
+        #[arg(long, help = "Restrict every installed supported agent (the default)")]
         all: bool,
         #[arg(long, value_parser = parse_agent, help = "Restrict one agent")]
         agent: Option<AgentId>,
@@ -72,9 +88,12 @@ enum Command {
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Preserve reads and restrict writes and execution")]
+    #[command(
+        about = "Let agents look but not touch: no commands or file changes",
+        alias = "read-only"
+    )]
     Readonly {
-        #[arg(long, help = "Apply to every installed supported agent")]
+        #[arg(long, help = "Restrict every installed supported agent (the default)")]
         all: bool,
         #[arg(long, value_parser = parse_agent, help = "Restrict one agent")]
         agent: Option<AgentId>,
@@ -85,7 +104,7 @@ enum Command {
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Revoke selected grants")]
+    #[command(about = "Remove one permission by id")]
     Revoke {
         #[arg(
             long = "grant",
@@ -98,12 +117,12 @@ enum Command {
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Verify the last applied policy and report remaining access")]
+    #[command(about = "Check that restrictions are still in place")]
     Verify {
         #[arg(long, value_parser = parse_agent, help = "Verify one targeted agent")]
         agent: Option<AgentId>,
     },
-    #[command(about = "Restore configuration from a snapshot")]
+    #[command(about = "Undo the last change", visible_alias = "undo")]
     Restore {
         #[arg(
             long,
@@ -118,8 +137,24 @@ enum Command {
         #[arg(long, help = "Restore without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Compare the two most recent scans")]
+    #[command(about = "Show what changed since the previous scan")]
     Diff,
+    #[command(about = "Connect allowctl to Claude Code and Codex, to approve changes there")]
+    Setup {
+        #[arg(long, value_parser = parse_agent, help = "Connect one agent: claude or codex")]
+        agent: Option<AgentId>,
+        #[arg(long, help = "Connect without an interactive confirmation")]
+        yes: bool,
+    },
+    #[command(
+        hide = true,
+        about = "Run a local MCP server so an agent can ask to reduce permissions",
+        long_about = "Run a local MCP server on stdin and stdout. An agent can scan, preview, \
+restrict, and verify; restricting needs your approval in the agent. It cannot restore access: use \
+`allowctl restore` in a terminal. Your agent starts this command itself, once \
+`allowctl setup` has connected it."
+    )]
+    Serve,
     #[command(about = "Generate a shell completion script")]
     Completions {
         #[arg(value_enum, help = "Shell to generate completions for")]
@@ -143,6 +178,44 @@ fn write_stdout(text: &str) {
     }
 }
 
+/// `text` wrapped to the terminal, or unchanged when output is not a terminal.
+fn wrapped(text: &str) -> String {
+    match terminal_size::terminal_size_of(std::io::stdout()) {
+        Some((width, _)) => wrap(text, usize::from(width.0)),
+        None => text.to_string(),
+    }
+}
+
+fn wrap(text: &str, width: usize) -> String {
+    text.split('\n')
+        .map(|line| wrap_line(line, width.max(20)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Continuation lines are indented past the line's own indent and marker.
+fn wrap_line(line: &str, width: usize) -> String {
+    let body = line.trim_start_matches(' ');
+    let indent = line.len() - body.len();
+    let hanging = if indent > 0 { indent + 2 } else { 0 };
+    let mut out = " ".repeat(indent);
+    let mut column = indent;
+    for (index, word) in body.split(' ').enumerate() {
+        let length = word.chars().count();
+        if index > 0 && column + 1 + length > width {
+            out.push('\n');
+            out.push_str(&" ".repeat(hanging));
+            column = hanging;
+        } else if index > 0 {
+            out.push(' ');
+            column += 1;
+        }
+        out.push_str(word);
+        column += length;
+    }
+    out
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -155,7 +228,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    if let Command::Completions { shell } = &cli.command {
+    if let Some(Command::Completions { shell }) = &cli.command {
         let mut command = Cli::command();
         let mut script = Vec::new();
         clap_complete::generate(*shell, &mut command, "allowctl", &mut script);
@@ -163,10 +236,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if let Some(Command::Serve) = &cli.command {
+        serve::run()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let ctx = DiscoveryContext::from_env()?;
     let store = Store::open(&ctx.allowctl_home)?;
 
-    match cli.command {
+    let view = View {
+        json: cli.json,
+        details: cli.details,
+    };
+    let Some(command) = cli.command else {
+        return start(&ctx, &store, view);
+    };
+
+    match command {
         Command::Scan { all, agent } => {
             if all && agent.is_some() {
                 return Err(Error::policy("use either --all or --agent, not both"));
@@ -175,8 +261,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             store.save_scan(&report)?;
             if cli.json {
                 output::print_json(&report)?;
-            } else {
+            } else if cli.details {
                 print_scan_human(&report);
+            } else {
+                plain::print_scan(&report);
+                if report.installed_agents().next().is_some() {
+                    println!("\nTo make your agents read-only: allowctl readonly");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -209,7 +300,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let (profile, selection, scan_agent) =
                 policy_target(all, agent, &grants, Profile::Off)?;
             apply_policy(
-                &ctx, &store, profile, selection, scan_agent, dry_run, yes, cli.json,
+                &ctx, &store, profile, selection, scan_agent, dry_run, yes, view,
             )
         }
         Command::Readonly {
@@ -222,7 +313,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let (profile, selection, scan_agent) =
                 policy_target(all, agent, &grants, Profile::ReadOnly)?;
             apply_policy(
-                &ctx, &store, profile, selection, scan_agent, dry_run, yes, cli.json,
+                &ctx, &store, profile, selection, scan_agent, dry_run, yes, view,
             )
         }
         Command::Revoke {
@@ -241,7 +332,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None,
                 dry_run,
                 yes,
-                cli.json,
+                view,
             )
         }
         Command::Verify { agent } => {
@@ -249,7 +340,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if cli.json {
                 output::print_json(&verify_json(&report))?;
             } else {
-                print_verify_human(&report);
+                print_verify(&report, view);
             }
             Ok(if report.passed() {
                 ExitCode::SUCCESS
@@ -264,31 +355,46 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => {
             if !confirm(
                 &format!(
-                    "Restore {}? Current files that conflict with the snapshot will {}.",
+                    "Undo {}? This gives your agents back the access they had before.{}",
                     snapshot
                         .as_deref()
-                        .map(|id| format!("snapshot {id}"))
-                        .unwrap_or_else(|| "the latest snapshot not yet restored".to_string()),
+                        .map(|id| format!("the change saved in {id}"))
+                        .unwrap_or_else(|| "the last change".to_string()),
                     if force {
-                        "be overwritten"
+                        " Edits made since then will be overwritten."
                     } else {
-                        "block the restore"
+                        ""
                     }
                 ),
                 yes,
             )? {
-                println!("Aborted.");
+                println!("Nothing was changed.");
                 return Ok(ExitCode::SUCCESS);
             }
             let outcome = allowctl_policy::restore(&ctx, &store, snapshot.as_deref(), force)?;
             if cli.json {
                 output::print_json(&restore_json(&outcome))?;
-            } else {
+            } else if cli.details {
                 print_restore_human(&outcome);
+            } else {
+                println!("Undone. Your earlier settings are back. Start a new chat in your agent to use them.");
+                if let Some(earlier) = &outcome.remaining {
+                    println!(
+                        "An earlier change ({}) is still in place. Run allowctl undo again to undo it.",
+                        earlier.profile
+                    );
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Completions { .. } => unreachable!("completions are handled before discovery"),
+        Command::Setup { agent, yes } => Ok(if setup::run(&ctx, &store, agent, yes, cli.json)? {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }),
+        Command::Completions { .. } | Command::Serve => {
+            unreachable!("handled before discovery")
+        }
         Command::Diff => {
             let scans = store.recent_scans(2)?;
             if scans.len() < 2 {
@@ -319,11 +425,6 @@ fn policy_target(
             "use either --grant, --agent, or --all, not a combination",
         ));
     }
-    if !has_grants && !all && agent.is_none() {
-        return Err(Error::policy(
-            "specify a target: --all, --agent <agent>, or --grant <id>",
-        ));
-    }
     if all && agent.is_some() {
         return Err(Error::policy("use either --all or --agent, not both"));
     }
@@ -331,6 +432,66 @@ fn policy_target(
         Ok((profile, Selection::Grants(grants.to_vec()), None))
     } else {
         Ok((profile, Selection::All, agent))
+    }
+}
+
+/// How to print results.
+#[derive(Clone, Copy)]
+struct View {
+    json: bool,
+    details: bool,
+}
+
+/// `allowctl` on its own: show what agents can do and offer to restrict them.
+fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> {
+    let report = allowctl_policy::scan(ctx, None)?;
+    store.save_scan(&report)?;
+    if view.json {
+        output::print_json(&report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if view.details {
+        print_scan_human(&report);
+    } else {
+        plain::print_scan(&report);
+    }
+    if report.installed_agents().next().is_none() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!();
+
+    let prepared =
+        match allowctl_policy::build_plan(ctx, &report, Profile::ReadOnly, &Selection::All) {
+            Err(_) if plain::has_unreadable_settings(&report) => return Err(Error::not_found(
+                "fix the settings file named above, then run allowctl again; nothing was changed",
+            )),
+            other => other?,
+        };
+    if allowctl_policy::drops_denials(ctx, &prepared) {
+        // Offering read-only here would loosen what `off` put in place.
+        say!("Your agents are already restricted. To undo that: allowctl undo");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if prepared.edit.actions.is_empty() {
+        plain::print_plan(&prepared);
+        if store.latest_unrestored_snapshot()?.is_some() {
+            say!("To undo: allowctl undo");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        say!("To make your agents read-only: allowctl readonly");
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!("Want them to look but not touch? allowctl can make them read-only until you undo it.\n");
+    apply_prepared(ctx, store, &prepared, false, false, view)
+}
+
+fn print_verify(report: &VerifyReport, view: View) {
+    if view.details {
+        print_verify_human(report);
+    } else {
+        plain::print_verify(report);
     }
 }
 
@@ -343,28 +504,50 @@ fn apply_policy(
     scan_agent: Option<AgentId>,
     dry_run: bool,
     yes: bool,
-    json: bool,
+    view: View,
 ) -> Result<ExitCode> {
     let report = allowctl_policy::scan(ctx, scan_agent)?;
     store.save_scan(&report)?;
     if report.installed_agents().next().is_none() {
         return Err(Error::not_found(
-            "no installed supported agent configuration was detected",
+            "nothing to restrict: no installed supported agent was found (Claude Code, Codex, or Gemini CLI)",
         ));
     }
     let prepared = allowctl_policy::build_plan(ctx, &report, profile, &selection)?;
+    apply_prepared(ctx, store, &prepared, dry_run, yes, view)
+}
+
+fn apply_prepared(
+    ctx: &DiscoveryContext,
+    store: &Store,
+    prepared: &PreparedPlan,
+    dry_run: bool,
+    yes: bool,
+    view: View,
+) -> Result<ExitCode> {
+    let json = view.json;
+    // The plain plan describes a whole profile, so selected grants get the full one.
+    let plain = !view.details && prepared.edit.grant_ids.is_none();
 
     if json {
         if dry_run {
-            output::print_json(&plan_json(&prepared, true))?;
+            output::print_json(&plan_json(prepared, true))?;
             return Ok(ExitCode::SUCCESS);
         }
+    } else if plain {
+        plain::print_plan(prepared);
+        if dry_run && !prepared.edit.actions.is_empty() {
+            println!(
+                "\nDry run only: nothing was changed. See every edit with: allowctl {} --dry-run --details",
+                prepared.edit.profile
+            );
+        }
     } else {
-        print_plan_human(&prepared, dry_run);
+        print_plan_human(prepared, dry_run);
     }
 
     if prepared.edit.actions.is_empty() {
-        if !json {
+        if !json && !plain {
             if prepared.edit.already_compliant {
                 println!("\nAlready compliant; no configuration changes are needed.");
             } else {
@@ -374,48 +557,41 @@ fn apply_policy(
         if dry_run {
             return Ok(ExitCode::SUCCESS);
         }
-        let outcome = allowctl_policy::apply(ctx, store, &prepared)?;
+        let outcome = allowctl_policy::apply(ctx, store, prepared)?;
         let verify = maybe_verify(ctx, store, &outcome)?;
         if json && !dry_run {
-            output::print_json(&apply_json(&prepared, &outcome, verify.as_ref()))?;
+            output::print_json(&apply_json(prepared, &outcome, verify.as_ref()))?;
         } else if let Some(report) = &verify {
-            print_verify_human(report);
+            print_verify(report, view);
         }
         return Ok(exit_for_apply(verify.as_ref()));
     }
 
     if !dry_run {
-        let paths = prepared.edit.actions.len();
+        if !json {
+            println!();
+        }
         if !confirm(
-            &format!(
-                "Apply {} edit(s) to {} file(s)? A snapshot will be created first.",
-                prepared
-                    .edit
-                    .actions
-                    .iter()
-                    .map(|action| action.summary.len())
-                    .sum::<usize>(),
-                paths
-            ),
+            "Make this change? You can undo it anytime with allowctl undo.",
             yes,
         )? {
-            println!("Aborted.");
+            println!("Nothing was changed.");
             return Ok(ExitCode::SUCCESS);
         }
 
-        let outcome = allowctl_policy::apply(ctx, store, &prepared)?;
+        let outcome = allowctl_policy::apply(ctx, store, prepared)?;
         if !json {
-            println!("\nApplied changes.");
-            if let Some(snapshot) = &outcome.snapshot {
+            println!("Done. Start a new chat in your agent for this to take effect.\nTo undo: allowctl undo\n");
+            if let Some(snapshot) = outcome.snapshot.as_ref().filter(|_| view.details) {
                 println!("Snapshot: {}", snapshot.id);
                 println!("Restore with: allowctl restore --snapshot {}", snapshot.id);
             }
         }
         let verify = maybe_verify(ctx, store, &outcome)?;
         if json {
-            output::print_json(&apply_json(&prepared, &outcome, verify.as_ref()))?;
+            output::print_json(&apply_json(prepared, &outcome, verify.as_ref()))?;
         } else if let Some(report) = &verify {
-            print_verify_human(report);
+            print_verify(report, view);
         }
         return Ok(exit_for_apply(verify.as_ref()));
     }
@@ -426,12 +602,19 @@ fn apply_policy(
 fn maybe_verify(
     ctx: &DiscoveryContext,
     store: &Store,
-    _outcome: &ApplyOutcome,
+    outcome: &ApplyOutcome,
 ) -> Result<Option<VerifyReport>> {
     if store.latest_receipt()?.is_none() {
         return Ok(None);
     }
-    allowctl_policy::verify(ctx, store, None).map(Some)
+    allowctl_policy::verify(ctx, store, None)
+        .map(Some)
+        .map_err(|error| match &outcome.snapshot {
+            Some(snapshot) => {
+                allowctl_policy::applied_but("they could not be verified", &snapshot.id, &error)
+            }
+            None => error,
+        })
 }
 
 fn exit_for_apply(verify: Option<&VerifyReport>) -> ExitCode {
@@ -450,7 +633,7 @@ fn confirm(prompt: &str, yes: bool) -> Result<bool> {
             "refusing to modify configuration without --yes in a non-interactive session",
         ));
     }
-    print!("{prompt} [y/N] ");
+    print!("{} ", wrapped(&format!("{prompt} [y/N]")));
     std::io::stdout()
         .flush()
         .map_err(|error| Error::io(PathBuf::from("<stdout>"), error))?;
@@ -492,4 +675,25 @@ fn apply_json(
 
 fn parse_agent(value: &str) -> std::result::Result<AgentId, String> {
     value.parse()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap;
+
+    #[test]
+    fn wrapping_keeps_words_whole_and_lines_within_the_width() {
+        let text = "  - Claude Code: can still read files, but can't run commands\nshort";
+        let wrapped = wrap(text, 30);
+        assert!(wrapped.lines().all(|line| line.chars().count() <= 30));
+        assert!(wrapped.lines().nth(1).unwrap().starts_with("    "));
+        assert!(wrapped.ends_with("\nshort"));
+        let words = |text: &str| {
+            text.split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(&wrapped), words(text));
+        assert_eq!(wrap(text, 200), text);
+    }
 }
