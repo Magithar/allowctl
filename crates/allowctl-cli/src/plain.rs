@@ -265,10 +265,11 @@ pub fn has_unreadable_settings(report: &ScanReport) -> bool {
 /// file it can't read counts, and so does one it had to skip part of. A warning
 /// nobody listed here counts too: better to say so than to call an agent fine.
 pub(crate) fn understood(scan: &AgentScan) -> bool {
-    const HARMLESS: [&str; 5] = [
+    const HARMLESS: [&str; 6] = [
         "loaded trusted project configuration",
         // The agent skips these too.
         "is not trusted",
+        "no trustedFolders entry matches",
         "Gemini will not load it",
         "is not loaded by Gemini",
         // Shown as more than it is, never less.
