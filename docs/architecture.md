@@ -3,7 +3,7 @@
 ## Goals
 
 1. Never mutate agent configuration during discovery.
-2. Make every mutation explicit, inspectable, snapshot-backed, and reversible.
+2. Make every permission change explicit, inspectable, snapshot-backed, and reversible.
 3. Prefer honest incompleteness over false claims of enforcement.
 4. Keep the initial implementation dependency-light and auditable.
 
@@ -153,15 +153,13 @@ Claude Code settings are processed in ascending scope precedence:
 managed (100) > project-local (50) > project (40) > user-local (30) > user (20)
 ```
 
-Codex also uses a system scope (10), below the user file, and a profile scope (5) for files that apply only with `--profile`.
-
 Later sources override earlier scalar settings such as `defaultMode`. Permission rules from all sources remain visible, but a deny rule shadows matching allow/ask rules regardless of scope, mirroring the conservative interpretation of Claude's deny precedence.
 
 Claude MCP servers come from `~/.claude.json`, project `.mcp.json`, and organization-managed `managed-mcp.json`; definitions are never rewritten. `off` and `readonly` add a user-level `mcp__*` deny, and revoking one server adds `mcp__<server>__*` plus a `disabledMcpjsonServers` entry for project `.mcp.json` servers so Claude Code does not start them. `allowctl mcp` reports servers as enabled, disabled, or blocked. Organization-managed MCP servers remain residual because their definitions cannot be disabled locally.
 
-Codex user config establishes project trust. Trust is decided for the project root (the git root, else the working directory); when it is trusted, every `.codex/config.toml` from the root down to the working directory is loaded. A linked git worktree inherits the trust of its main checkout. System, user, trusted project, and managed settings are merged by precedence for effective approval, sandbox, and network values. `requirements.toml`, managed files, and `--profile` files are read-only and reported as residual when they could loosen the result. Under `readonly`, the top-level `.codex` folder of every other trusted project and its worktrees is checked too.
+Codex user config establishes project trust. Trust is decided for the project root (the git root, else the working directory); when it is trusted, every `.codex/config.toml` from the root down to the working directory is loaded. A linked git worktree inherits the trust of its main checkout. System, user, trusted project, and managed settings are merged by precedence for effective approval, sandbox, and network values: the system scope (10) sits below the user file, and a profile scope (5) holds files that apply only with `--profile`. `requirements.toml`, managed files, and `--profile` files are read-only and reported as residual when they could loosen the result. Under `readonly`, the top-level `.codex` folder of every other trusted project and its worktrees is checked too.
 
-OpenCode evaluates `policies` in the order project, global, system, and the last match wins, so allowctl appends `tool.use` and `mcp.use` denials to the global `opencode.json` and `opencode.jsonc`, whichever exist. A dedicated check fails if a later entry lifts one. OpenCode 1.x ignores `policies`, so allowctl also writes the older `permission` setting, which a project can override; without a sign of version 2 the result is residual.
+OpenCode evaluates `policies` in the order project, global, system, and the last match wins, so allowctl appends `tool.use` and `mcp.use` denials to the global `opencode.json` and `opencode.jsonc`, whichever exist, or creates `opencode.json` if neither does. A dedicated check fails if a later entry lifts one. OpenCode 1.x ignores `policies`, so allowctl also writes the older `permission` setting, which a project can override; without a sign of version 2 the result is residual.
 
 Gemini CLI policy is layered by tier:
 

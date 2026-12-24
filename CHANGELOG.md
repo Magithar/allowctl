@@ -10,7 +10,7 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 
 ### Added
 
-- `scan`, `status`, and `diff`: discover persistent permissions for Claude Code, Codex, OpenCode, and Gemini CLI across user, project, system, and managed configuration, with risk classification and explicit coverage limits.
+- `scan`, `status`, and `diff`: discover persistent permissions for Claude Code, Codex, OpenCode, and Gemini CLI across user, project, system, and managed configuration, with risk classification and explicit coverage limits. `diff` compares only the agents that both scans covered, and names the others.
 - `off`, `readonly`, and `revoke --grant`: dry-run plans, owner-only snapshots, atomic edits, and conflict detection before any write.
 - `verify`: re-checks the applied policy and reports `INCOMPLETE` or `FAIL`, never `PASS`, when access outside allowctl's control remains.
 - `restore` (alias `undo`): returns configuration to a snapshot and refuses to overwrite unrelated edits unless `--force` is given. Without `--snapshot` it undoes the latest change, and repeating it undoes earlier ones.
@@ -22,7 +22,6 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - `off` and `readonly` cover every installed supported agent when no target is given.
 - `serve`: a local MCP server that lets Claude Code, Codex, and OpenCode scan, preview, restrict, and verify. Restricting needs the user's approval in the agent and must match a preview. It cannot restore access.
 - OpenCode: restrictions are global `policies`, which a project, `--auto`, or a saved approval cannot override. Comments in `opencode.jsonc` are kept.
-- `diff` compares only the agents that both scans covered, and names the others.
 - `completions` for bash, zsh, fish, PowerShell, and Elvish.
 - npm package `allowctl` with prebuilt binaries for macOS, Linux, and Windows (experimental) on x64 and arm64. Linux binaries are statically linked.
 - Agent Skill in `skills/allowctl/` for read-only-by-default permission audits.

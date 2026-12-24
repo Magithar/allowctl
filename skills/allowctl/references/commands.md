@@ -1,7 +1,7 @@
 # allowctl command reference
 
-All commands edit local configuration only. No command needs a login, token, API key,
-or network access.
+All commands work on local configuration only, and the inspection commands do not change
+it. No command needs a login, token, API key, or network access.
 
 ## Global options
 
@@ -71,7 +71,7 @@ Inventories MCP servers as `enabled`, `disabled`, or `blocked`.
 
 ### `allowctl diff [--json]`
 
-Compares the two most recent saved scans. A dry-run and `verify` also save scans, so the
+Compares the two most recent saved scans. A dry run and `verify` also save scans, so the
 comparison may include a planning scan as well as an applied change. Use it to explain
 what changed, not as proof that a write occurred.
 
@@ -80,6 +80,27 @@ The two scans may cover different agents, for example after
 them in `compared` and the rest in `not_compared`. Say that nothing is known about
 changes to the agents in `not_compared`. To compare every agent, run
 `allowctl scan --all` before and after the change.
+
+### `allowctl verify [--agent <id>] [--json]`
+
+Re-evaluates the checks saved by the last operation for the agents that operation
+targeted. A grant-targeted operation only checks those grants, so unrelated
+permissions are not reported as violations.
+
+| JSON field | Meaning |
+| --- | --- |
+| `operation_id`, `profile`, `grant_ids` | The operation being verified. |
+| `snapshot_id` | Snapshot created before the operation. |
+| `passed` | All checks passed and no residual access remains. |
+| `control_failures` | Checks allowctl can control that failed. |
+| `residual` | Residual items outside allowctl's control. |
+| `checks[]` | Individual check descriptions, status, and detail. |
+| `violations[]` | Remaining access, with `controllable` and `severity`. |
+| `coverage[]` | Per-agent discovery/enforcement state and unknown-access count. |
+| `unsupported_agents[]` | Agents allowctl found but does not support. `passed` says nothing about them. |
+
+Exit code `2` means verification is not clean. Distinguish `control_failures` from
+`residual`; they call for different explanations.
 
 ### `allowctl completions <bash|zsh|fish|powershell|elvish>`
 
@@ -95,6 +116,11 @@ suppression flag, not user authorization. Always dry-run first. Without `--all` 
 
 Denies shell, writes, edits, agent delegation, MCP, and network tools. Also revokes
 Codex project trust and writable roots.
+
+Codex is restricted through its sandbox instead: under both profiles it can still run
+commands that only read, and must ask the user before it writes a file or uses the
+network from a command. Its built-in web search is not turned off; `off` reports it as
+residual when it is on.
 
 ### `allowctl readonly --all|--agent <id> [--dry-run] [--yes]`
 
@@ -134,27 +160,6 @@ and a nested `verify` object. Record `snapshot_id`; it is the input to `restore`
 If `off` or `readonly` exits `0` but reports residual access, the policy is applied but
 incomplete. Do not turn that into a claim of full lockdown.
 
-### `allowctl verify [--agent <id>] [--json]`
-
-Re-evaluates the checks saved by the last operation for the agents that operation
-targeted. A grant-targeted operation only checks those grants, so unrelated
-permissions are not reported as violations.
-
-| JSON field | Meaning |
-| --- | --- |
-| `operation_id`, `profile`, `grant_ids` | The operation being verified. |
-| `snapshot_id` | Snapshot created before the operation. |
-| `passed` | All checks passed and no residual access remains. |
-| `control_failures` | Checks allowctl can control that failed. |
-| `residual` | Residual items outside allowctl's control. |
-| `checks[]` | Individual check descriptions, status, and detail. |
-| `violations[]` | Remaining access, with `controllable` and `severity`. |
-| `coverage[]` | Per-agent discovery/enforcement state and unknown-access count. |
-| `unsupported_agents[]` | Agents allowctl found but does not support. `passed` says nothing about them. |
-
-Exit code `2` means verification is not clean. Distinguish `control_failures` from
-`residual`; they call for different explanations.
-
 ### `allowctl restore [--snapshot <id>] [--force] [--yes]`
 
 Restores a snapshot. **The default is the latest snapshot not yet restored,
@@ -163,7 +168,7 @@ time. Always pass the snapshot ID returned by the apply operation you are undoin
 the ID is unknown, do not run `restore`; inspect the operation output or ask the user.
 `allowctl undo` is the same command.
 
-Restore refuses to overwrite files that changed after the snapshot unless `--force`
+Restore refuses to overwrite files that changed after the apply unless `--force`
 is passed. `--force` can discard unrelated edits and must be an explicit user choice.
 
 | JSON field | Meaning |
@@ -223,5 +228,6 @@ allowctl restore --snapshot <snapshot-id> --yes --json
 | `1` | Operational error: I/O, parse failure, conflict, unsafe path, or missing state. |
 | `2` | Verification failure, a refused non-interactive mutation without `--yes`, or an invalid request: an unknown flag, targets that cannot be combined, or an agent the command does not cover. |
 
-Read the error text before treating `2` as a failed check. `verify` exits `2` for failed checks and for residual access outside allowctl's
-control. `off` and `readonly` exit `2` only when a controllable check fails.
+Read the error text before treating `2` as a failed check. `verify` exits `2` for failed
+checks and for residual access outside allowctl's control. `off` and `readonly`
+exit `2` only when a controllable check fails.
