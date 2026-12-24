@@ -54,11 +54,11 @@ source and coverage detail of `scan`; with `--json` it prints the same report as
 
 ### `allowctl status --line`
 
-One line of at most 60 characters for a status bar or dashboard, for example
+One line, never shortened, for a status bar or dashboard, for example
 `Claude: some shell, web, 2 MCP · Codex: 4 MCP`. The most serious agent and
-ability come first; `+2` means two more did not fit, and `5 unchecked` counts
-unsupported agents when there is room. It leaves out plugins, trusted Codex projects, and most read
-access, and does not save the scan. For an audit, use `scan`.
+ability come first, and `5 unchecked` counts unsupported agents. It leaves out plugins, trusted Codex projects, and most read
+access, and does not save the scan. It names no servers unless asked: `--names` prints
+`2 MCP (docs, github)`. For an audit, use `scan`.
 
 ### `allowctl mcp [--agent <id>] [--json]`
 

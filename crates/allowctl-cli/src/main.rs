@@ -72,9 +72,15 @@ enum Command {
     Status {
         #[arg(
             long,
-            help = "Print one short line for a status bar or dashboard, without saving the scan"
+            help = "Print one line for a status bar or dashboard, without saving the scan"
         )]
         line: bool,
+        #[arg(
+            long,
+            requires = "line",
+            help = "With --line, also name the connected tools (MCP servers)"
+        )]
+        names: bool,
     },
     #[command(about = "List connected tools (MCP servers)")]
     Mcp {
@@ -252,13 +258,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let ctx = DiscoveryContext::from_env()?;
     // Before the store opens: something may run this every few seconds, and a saved
     // scan would replace the one `diff` compares against.
-    if let Some(Command::Status { line: true }) = &cli.command {
+    if let Some(Command::Status { line: true, names }) = &cli.command {
         if cli.json || cli.details {
             return Err(Error::policy(
                 "--line cannot be combined with --json or --details",
             ));
         }
-        println!("{}", plain::line(&allowctl_policy::scan(&ctx, None)?));
+        println!(
+            "{}",
+            plain::line(&allowctl_policy::scan(&ctx, None)?, *names)
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let store = Store::open(&ctx.allowctl_home)?;
