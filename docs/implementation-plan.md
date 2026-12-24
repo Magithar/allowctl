@@ -48,7 +48,7 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 - [x] **021 — Adapter unit tests.** Rule parsing, risk, deny shadowing, Codex/Gemini idempotence, MCP disable.
 - [x] **022 — CLI integration tests.** Scan immutability, dry-run, apply/verify/restore, conflict, grant revoke, readonly, untrusted project, JSON redaction, invalid config, traversal, symlink, idempotence, no installed agent, nested-project precedence, and Gemini off/readonly/trust/revoke.
 - [x] **023 — Lint and format.** `cargo fmt`, `cargo clippy --workspace --all-targets`.
-- [x] **024 — Documentation.** README, architecture, threat model, this plan.
+- [x] **024 — Documentation.** README, reference, architecture, threat model, this plan.
 
 ## P1 backlog
 
@@ -66,7 +66,7 @@ Status reflects the current vertical slice. Tasks are ordered by dependency.
 ### Gate A — safe dry run
 
 - Scan leaves configs byte-identical.
-- Dry run prints every proposed file and change.
+- Dry run with `--details` or `--json` prints every proposed file and change; the plain output summarizes them.
 - Dry run creates no snapshot and writes no config.
 
 ### Gate B — safe apply

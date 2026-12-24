@@ -5,12 +5,12 @@ end at the files it can read and write. Report that boundary plainly.
 
 ## Authorization rules
 
-1. **Reading is safe; writing is not.** `scan`, `status`, `mcp`, `diff`, and
-   `completions` do not change agent configuration.
+1. **Reading is safe; writing is not.** `scan`, `status`, `mcp`, `diff`, `verify`,
+   and `completions` do not change agent configuration. `setup` does.
 2. **A request to inspect is not a request to change.** Words such as audit, check,
    review, explain, or "see what is allowed" authorize read-only commands only.
 3. **`--yes` is not consent.** It avoids a prompt in a non-interactive session. Only a
-   human can authorize a mutation. `setup` also changes agent configuration.
+   human can authorize a mutation.
 4. **Confirm the exact scope.** One agent, one project, or every installed agent are
    different operations. Do not widen the scope without a new request.
 5. **No hidden cleanup.** Do not apply a profile, revoke grants, or restore a snapshot
@@ -46,6 +46,11 @@ ask. Do not retry with more permissive flags.
 | Codex project trust | revoked | preserved |
 | Gemini trusted folders | reported, not edited | reported, not edited |
 
+For Codex, "denied" shell and writes means the `read-only` sandbox. Codex can still run
+commands that only read, and must ask the user before it writes a file or uses the network
+from a command. allowctl does not control Codex's own agent delegation or turn off its
+built-in web search. Do not tell the user that Codex cannot run commands.
+
 `revoke --grant` is narrower than a profile. It removes the selected grants but does
 not stop a new equivalent grant from being added later. Verify checks only the
 selected grants in that case.
@@ -60,8 +65,8 @@ control. It is not necessarily a bug. Common sources:
   MCP servers. Managed MCP servers are not shadowed.
 - **Codex:** settings of other trusted projects under `readonly`, OAuth credentials,
   running sessions, execution-policy rule files, beta permission profiles, managed
-  configuration, and per-profile config that is only active at launch. Approval policy and sandbox settings reduce access but are not a
-  kernel sandbox.
+  configuration, and per-profile config that is only active at launch. Approval policy
+  and sandbox settings reduce access but are not a kernel sandbox.
 - **OpenCode:** plugins, custom tools, version 1.x, managed preferences, and
   organization policy.
 - **Gemini CLI:** trusted folders, admin policy, extensions, hooks, custom tool
@@ -81,7 +86,7 @@ reports this as residual instead of silently claiming success. If verification s
 
 - Do not say the machine is locked down.
 - Name the residual source and the agent it affects.
-- Recommend the enterprise administrator or policy owner when local edits cannot win.
+- Recommend contacting the enterprise administrator or policy owner when local edits cannot win.
 - Offer the restore command for the apply that was made, but do not run it unasked.
 
 ## Secrets and snapshots
@@ -113,7 +118,7 @@ restore. Re-scan, explain the conflict, and ask how to proceed.
 
 `allowctl` edits the user settings file because it is loaded in every project. It also
 resets auto-approving project modes in the working directory. Deny rules are written
-there; project permission grants remain on disk but are shadowed.
+to the user file; project permission grants remain on disk but are shadowed.
 
 Project `.mcp.json` is never rewritten. Revoking a project server adds it to
 `disabledMcpjsonServers`, and `off`/`readonly` add a base `mcp__*` deny. Managed MCP

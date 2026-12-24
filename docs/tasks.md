@@ -17,7 +17,7 @@ Scope rules for every release:
 
 | Release | Goal | Status |
 | --- | --- | --- |
-| Baseline | P0 security core (tasks 001–032) | Done |
+| Baseline | P0 security core (tasks 001–026, 031, 032) | Done |
 | v0.1 | Public developer preview: installable, documented, safe | 17/20 |
 | v0.2 | Broader free integrations | 1/9 |
 | v1.0 | Stable free release | 0/5 |
@@ -36,7 +36,7 @@ P0 discovery, lockdown, and recovery for Claude Code and Codex (001–024), veri
 
 ## v0.1 — Public developer preview
 
-P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths, `scan`/`off`/`readonly`/`revoke`/`verify`/`restore`, documented coverage limits, and a tested rollback flow.
+P0 · Claude Code, Codex, and OpenCode supported, Gemini CLI preview. Working install paths, `scan`/`off`/`readonly`/`revoke`/`verify`/`restore`, documented coverage limits, and a tested rollback flow.
 
 ### Stabilize
 
@@ -44,9 +44,9 @@ P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths
 - [x] **A02 — Finalize PR #2.** CI green.
 - [x] **A03 — Review and merge PR #2.** Merged with the release pipeline (#3).
 - [x] **A04 — Compatibility matrix.** README "Compatibility" section: tested agent versions, evidence, platforms.
-- [x] **A05 — Document open INCOMPLETE and security limits.** README limitations and compatibility notes, `docs/threat-model.md`, `docs/p0-audit.md`.
+- [x] **A05 — Document open INCOMPLETE and security limits.** `docs/reference.md` limitations, README compatibility notes, `docs/threat-model.md`, `docs/p0-audit.md`.
 - [x] **A06 — Check history and release files for secrets.** Only fake test values were found.
-- [x] **A07 — Edit each configuration file once, whatever path names it.** Found by B06: with HOME reached through a symbolic link (macOS `/var` → `/private/var`) and the working directory at HOME, the user and project Claude settings were one file, planned as two edits, and the second replaced the first. `verify` reported FAIL, so there was no false PASS. Config sources are now deduplicated by file identity in all three adapters, and planning and apply refuse two edits to one file.
+- [x] **A07 — Edit each configuration file once, whatever path names it.** Found by B06: with HOME reached through a symbolic link (macOS `/var` → `/private/var`) and the working directory at HOME, the user and project Claude settings were one file, planned as two edits, and the second replaced the first. `verify` reported FAIL, so there was no false PASS. Config sources are now deduplicated by file identity in all adapters, and planning and apply refuse two edits to one file.
 
 - [x] **A08 — Fix the pre-release review findings.** (1) An allowed `PowerShell` rule survived `off` and `readonly` with a `PASS`. (2) Invalid settings such as `"allow": "Bash"`, which Claude Code can reject along with the deny rules, passed; they are now refused. (3) `restore` reported a false conflict after a repeated `off`, and could not unwind `readonly` followed by `off`. (4) Command settings such as `statusLine`, and unrecognized tools, passed; they are now `INCOMPLETE`. (5) A closed pipe crashed the CLI. (6) `chrono`, unmaintained, was replaced by `jiff`; CI now runs `cargo audit`. Each code fix has a regression test.
 - [ ] **A09 — Live check of the fixed build in CI.** The weekly workflow had only ever skipped, and named a package that does not exist (`allowctl-cli`), so it could not have built. The name is fixed. Needs the `CLAUDE_CODE_OAUTH_TOKEN` secret, which is not set as of 2026-12-24, and one passing run; until then a green run means the check was skipped. By hand, Claude Code was last checked at 2.1.335 (README compatibility table; the detailed record in `docs/p0-audit.md` stops at 2.1.296).

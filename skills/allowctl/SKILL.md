@@ -58,7 +58,8 @@ allowctl mcp --json
   coverage, and unknown access.
 - `mcp` is the MCP inventory: `enabled`, `disabled`, or `blocked`, plus the reason.
 - Add `--agent claude`, `--agent codex`, `--agent opencode`, or `--agent gemini` to `scan`
-  or `mcp` when the user named one agent. Do not scan every agent just because `--all` is available.
+  or `mcp` when the user named one agent. Do not scan every agent just because
+  `--all` is available.
 - Use `allowctl diff --json` to explain what changed between the two most recent scans.
 
 Report in this order:
@@ -84,6 +85,9 @@ needed to identify a grant.
 | Deny shell, writes, delegation, MCP, and network | `off`. |
 | Keep reads and network, deny the rest | `readonly`. |
 | Undo an applied change | `restore` to the snapshot recorded by that change. |
+
+For Codex, both profiles use a read-only sandbox: it can still run commands that only read.
+See [Safety and limits](references/safety.md#what-the-profiles-do).
 
 `revoke` is surgical but does not establish a lasting profile. A profile (`off` or
 `readonly`) is the durable option. Do not combine `--grant` with `--all` or `--agent`.
@@ -156,7 +160,7 @@ allowctl restore --snapshot <id> --yes
 ```
 
 Use `--force` only when the user explicitly accepts overwriting files that changed
-after the snapshot. Never restore automatically as cleanup. `allowctl restore` without
+after the apply. Never restore automatically as cleanup. `allowctl restore` without
 `--snapshot` undoes the latest change not yet undone, so never run it by assumption. If the
 snapshot ID is unknown, recover it from the apply output or ask the user.
 

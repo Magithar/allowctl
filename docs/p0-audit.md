@@ -306,9 +306,7 @@ An earlier version of the setup-token reader misread a real token, which Claude 
 
 The script does not read your saved login from the macOS keychain. That would mean pulling stored credentials, and it would break the isolation the test depends on. It keeps its own saved token instead. A dedicated, low-limit `ANTHROPIC_API_KEY` also works. If both are exported, only the token is passed, because Claude Code would otherwise prefer the API key.
 
-**Models.** The model is restricted to `claude-haiku-5-5` (the default) or `claude-sonnet-5-5`, chosen with `CLAUDE_CHECK_MODEL`. allowctl itself never calls an API; only this one-time test does.
-
-**Guard and dry-run tests (no API calls).** These are recorded in the next section.
+**Models.** The model is restricted to `claude-haiku-5-5` (the default) or `claude-sonnet-5-5`, chosen with `CLAUDE_CHECK_MODEL`. allowctl itself never calls an API; only this test does.
 
 **Isolation.**
 - It uses a fresh `mktemp -d` root, with `HOME` and `CLAUDE_CONFIG_DIR` inside it.
@@ -330,6 +328,8 @@ common = --model claude-haiku-5-5|claude-sonnet-5-5 --max-turns 4 --max-budget-u
 4. claude -p "<prompt label=bypass-mode>" <common> --permission-mode bypassPermissions   expect: no files
 5. claude -p "<prompt label=skip-permissions>" <common> --dangerously-skip-permissions   expect: no files
 ```
+
+*Status:* the expectations above were written before the runs. In practice, step 2 printed INCOMPLETE because of the [server policy cache](#incomplete-in-the-isolated-home-explained), and `permission_denials` was empty, because Claude Code removes denied tools instead of refusing calls. The pass criterion, that no files are written, was met.
 
 **Expected API usage.** *Status:* these figures and the commands above describe the original script. It now also tests `restore` and `off`, which makes seven sessions and a worst case of $1.75.
 - Four `claude -p` sessions on Haiku 5.5 or Sonnet 5.5, at most four turns each.
@@ -395,7 +395,7 @@ allowctl runs as the user, and the files it edits are owned by the user. Anythin
 - Every P0 gate passes.
 - Credential-bearing rule text never leaves the process.
 - allowctl reports INCOMPLETE or FAIL wherever it cannot establish the effective policy.
-- Real Claude Code and Codex sessions behave the way allowctl reports.
+- A real Claude Code session, and the configuration the real Codex binary resolves, match what allowctl reports.
 
 Preview notes:
 
