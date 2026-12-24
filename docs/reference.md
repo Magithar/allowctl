@@ -33,7 +33,7 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 | *(none)* | Show what your agents can do. In a terminal, offer to make them read-only. |
 | `scan [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
 | `status [--json]` | Summarized table and highest-risk grants. With `--json`, the same report as `scan`. |
-| `status --line` | One line of at most 60 characters, for a status bar or dashboard. Does not save the scan. |
+| `status --line` | One line with what agents can do without asking, for a status bar or dashboard. Does not save the scan. Add `--names` to name the connected MCP servers. |
 | `mcp [--agent <id>] [--json]` | Inventory MCP servers with enabled, disabled, or blocked status. |
 | `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
 | `readonly` | Preserve reads and network; deny shell, writes, delegation, MCP, and sandbox escalation. |

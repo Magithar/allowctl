@@ -130,7 +130,7 @@ fn status_line_is_one_short_line_and_saves_nothing() {
 }
 
 #[test]
-fn status_line_counts_what_does_not_fit() {
+fn status_line_leaves_nothing_out() {
     let home = Home::new().with_codex(
         "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n[mcp_servers.docs]\ncommand = \"x\"\n",
     );
@@ -138,12 +138,13 @@ fn status_line_counts_what_does_not_fit() {
     fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
     fs::create_dir_all(home.root.join(".cursor")).unwrap();
     let text = home.ok(&["status", "--line"]);
-    assert!(text.trim_end().chars().count() <= 60, "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(text.starts_with("Codex: no sandbox"), "{text}");
-    assert!(text.contains("Claude: any shell"), "{text}");
-    assert!(text.contains(" +"), "{text}");
-    assert!(!text.contains("unchecked"), "{text}");
+    assert!(
+        text.starts_with("Codex: no sandbox, no prompts, 1 MCP · Claude: any shell, edits, web"),
+        "{text}"
+    );
+    assert!(text.ends_with(" · 1 unchecked\n"), "{text}");
+    assert!(!text.contains('+'), "{text}");
 
     fs::remove_file(home.codex()).unwrap();
     fs::write(home.root.join(".claude/settings.json"), "{}").unwrap();
@@ -151,6 +152,24 @@ fn status_line_counts_what_does_not_fit() {
         home.ok(&["status", "--line"]),
         "nothing pre-approved · 1 unchecked\n"
     );
+}
+
+#[test]
+fn status_line_names_servers_only_when_asked() {
+    let home = Home::new().with_codex(
+        "[mcp_servers.docs]\ncommand = \"x\"\n[mcp_servers.\"a) · Claude: web\"]\ncommand = \"y\"\n[mcp_servers.off]\ncommand = \"z\"\nenabled = false\n",
+    );
+    let plain = home.ok(&["status", "--line"]);
+    assert!(plain.contains("Codex: 2 MCP"), "{plain}");
+    assert!(!plain.contains("docs"), "{plain}");
+
+    let named = home.ok(&["status", "--line", "--names"]);
+    assert!(named.contains("Codex: 2 MCP ("), "{named}");
+    assert!(named.contains("docs"), "{named}");
+    // A name cannot pass for another agent, and one turned off is not listed.
+    assert!(!named.contains("Claude: web"), "{named}");
+    assert!(!named.contains("off"), "{named}");
+    assert!(!home.run(&["status", "--names"]).status.success());
 }
 
 #[test]

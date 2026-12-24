@@ -87,9 +87,6 @@ pub fn print_scan(report: &ScanReport) {
     }
 }
 
-/// The longest `line`: modBOARD, for one, cuts a block's text here.
-const LINE_WIDTH: usize = 60;
-
 /// Every word `line` uses for an ability, most serious first.
 const WORDS: [&str; 14] = [
     "unreadable",
@@ -109,20 +106,22 @@ const WORDS: [&str; 14] = [
 ];
 
 /// What agents can do here without asking, on one line. It names no paths, rules,
-/// or servers, so it can sit on a shared screen. What does not fit is counted.
-pub fn line(report: &ScanReport) -> String {
+/// or servers, so it can sit on a shared screen. It is never
+/// shortened: a cut would hide an ability from whoever reads it. With `names`,
+/// which is asked for, each agent's servers are named after their count.
+pub fn line(report: &ScanReport, names: bool) -> String {
     let mut agents: Vec<(&str, Vec<String>)> = report
         .installed_agents()
-        .map(|scan| (short_name(scan.agent), words(scan)))
+        .map(|scan| (short_name(scan.agent), words(scan, names)))
         .filter(|(_, words)| !words.is_empty())
         .collect();
-    // The least serious agent is the first to be left out.
+    // The most serious agent comes first.
     agents.sort_by_key(|(_, words)| {
         let place = WORDS.iter().position(|word| *word == words[0]);
         place.unwrap_or(WORDS.len())
     });
 
-    let mut unchecked = match report.unsupported_agents.len() {
+    let unchecked = match report.unsupported_agents.len() {
         0 => None,
         count => Some(format!("{count} unchecked")),
     };
@@ -139,41 +138,12 @@ pub fn line(report: &ScanReport) -> String {
             .join(" · ");
     }
 
-    let mut shown: Vec<usize> = agents.iter().map(|(_, words)| words.len()).collect();
-    loop {
-        let mut parts: Vec<String> = agents
-            .iter()
-            .zip(&shown)
-            .map(|((name, words), &count)| {
-                let more = match words.len() - count {
-                    0 => String::new(),
-                    hidden => format!(" +{hidden}"),
-                };
-                format!("{name}: {}{more}", words[..count].join(", "))
-            })
-            .collect();
-        match agents.len() - shown.len() {
-            0 => {}
-            1 => parts.push("+1 agent".to_string()),
-            hidden => parts.push(format!("+{hidden} agents")),
-        }
-        parts.extend(unchecked.clone());
-        let text = parts.join(" · ");
-        if text.chars().count() <= LINE_WIDTH {
-            return text;
-        }
-        // Agents allowctl did read matter more than how many it did not.
-        if unchecked.take().is_some() {
-            continue;
-        }
-        if let Some(count) = shown.iter_mut().max().filter(|count| **count > 1) {
-            *count -= 1;
-        } else if shown.len() > 1 {
-            shown.pop();
-        } else {
-            return text;
-        }
-    }
+    agents
+        .iter()
+        .map(|(name, words)| format!("{name}: {}", words.join(", ")))
+        .chain(unchecked)
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn short_name(agent: AgentId) -> &'static str {
@@ -186,7 +156,7 @@ fn short_name(agent: AgentId) -> &'static str {
 }
 
 /// `WORDS` for one agent, then how many MCP servers it has connected.
-fn words(scan: &AgentScan) -> Vec<String> {
+fn words(scan: &AgentScan, names: bool) -> Vec<String> {
     let mut found: Vec<&str> = Vec::new();
     if scan.warnings.iter().any(|w| unreadable_path(w).is_some()) {
         found.push("unreadable");
@@ -214,11 +184,33 @@ fn words(scan: &AgentScan) -> Vec<String> {
         })
         .map(|word| word.to_string())
         .collect();
-    let servers = scan.grants().filter(|r| r.pool == "mcp_server").count();
-    if servers > 0 {
-        words.push(format!("{servers} MCP"));
+    let servers: Vec<String> = scan
+        .grants()
+        .filter(|rule| rule.pool == "mcp_server")
+        .map(|rule| server_name(inner(&rule.display).unwrap_or_default()))
+        .collect();
+    match servers.len() {
+        0 => {}
+        count if names => words.push(format!("{count} MCP ({})", servers.join(", "))),
+        count => words.push(format!("{count} MCP")),
     }
     words
+}
+
+/// A server's name comes from a settings file, so nothing in it may pass for
+/// another part of the line, or for a terminal code.
+fn server_name(name: &str) -> String {
+    let safe = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@' | ':');
+    let name: String = name
+        .chars()
+        .map(|c| if safe(c) { c } else { '_' })
+        .take(40)
+        .collect();
+    if name.is_empty() {
+        "unnamed".to_string()
+    } else {
+        name
+    }
 }
 
 fn word(rule: &PermissionRule) -> Option<&'static str> {
