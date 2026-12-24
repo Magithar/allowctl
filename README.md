@@ -137,6 +137,33 @@ See [exactly what changes for each agent](docs/reference.md#profiles).
 
 ---
 
+## See it on a dashboard
+
+[modBOARD](https://github.com/Magithar/modboard), a task board for you and your agents, can show what allowctl finds as a card: each problem in one sentence, with its fix.
+
+```text
+Access                                           2 to fix
+
+●  Claude can run 3 risky commands without asking
+   find, nohup and one allowctl can't name
+   Fix: type /permissions in Claude Code
+
+○  Codex still trusts 380 folders that are gone
+   Fix: remove them from Codex's config.toml
+
+✓  Gemini and OpenCode are fine
+```
+
+With both installed, add it once:
+
+```sh
+board blocks add access --run "allowctl status --line --card" --title Access
+```
+
+This needs modBOARD 0.16.0 or newer, which isn't released yet. The card only shows things: it never changes a permission. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
+
+---
+
 ## What it can't do
 
 `allowctl` edits your agents' settings files. It is not a sandbox, and it does not:
