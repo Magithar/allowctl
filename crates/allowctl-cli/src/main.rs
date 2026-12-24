@@ -19,6 +19,7 @@ macro_rules! say {
     };
 }
 
+mod card;
 mod output;
 mod plain;
 mod serve;
@@ -81,6 +82,13 @@ enum Command {
             help = "With --line, also name the connected tools (MCP servers)"
         )]
         names: bool,
+        #[arg(
+            long,
+            requires = "line",
+            conflicts_with = "names",
+            help = "With --line, add a second line of JSON for a dashboard: each problem and its fix, and names of commands, websites, and tools"
+        )]
+        card: bool,
     },
     #[command(about = "List connected tools (MCP servers)")]
     Mcp {
@@ -258,16 +266,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let ctx = DiscoveryContext::from_env()?;
     // Before the store opens: something may run this every few seconds, and a saved
     // scan would replace the one `diff` compares against.
-    if let Some(Command::Status { line: true, names }) = &cli.command {
+    if let Some(Command::Status {
+        line: true,
+        names,
+        card,
+    }) = &cli.command
+    {
         if cli.json || cli.details {
             return Err(Error::policy(
                 "--line cannot be combined with --json or --details",
             ));
         }
-        println!(
-            "{}",
-            plain::line(&allowctl_policy::scan(&ctx, None)?, *names)
-        );
+        let report = allowctl_policy::scan(&ctx, None)?;
+        println!("{}", plain::line(&report, *names));
+        if *card {
+            println!("{}", card::card(&report));
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let store = Store::open(&ctx.allowctl_home)?;

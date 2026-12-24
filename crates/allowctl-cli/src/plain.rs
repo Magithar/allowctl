@@ -146,7 +146,7 @@ pub fn line(report: &ScanReport, names: bool) -> String {
         .join(" · ")
 }
 
-fn short_name(agent: AgentId) -> &'static str {
+pub(crate) fn short_name(agent: AgentId) -> &'static str {
     match agent {
         AgentId::ClaudeCode => "Claude",
         AgentId::Codex => "Codex",
@@ -156,9 +156,9 @@ fn short_name(agent: AgentId) -> &'static str {
 }
 
 /// `WORDS` for one agent, then how many MCP servers it has connected.
-fn words(scan: &AgentScan, names: bool) -> Vec<String> {
+pub(crate) fn words(scan: &AgentScan, names: bool) -> Vec<String> {
     let mut found: Vec<&str> = Vec::new();
-    if scan.warnings.iter().any(|w| unreadable_path(w).is_some()) {
+    if !understood(scan) {
         found.push("unreadable");
     }
     match mode_ability(scan) {
@@ -199,7 +199,7 @@ fn words(scan: &AgentScan, names: bool) -> Vec<String> {
 
 /// A server's name comes from a settings file, so nothing in it may pass for
 /// another part of the line, or for a terminal code.
-fn server_name(name: &str) -> String {
+pub(crate) fn server_name(name: &str) -> String {
     let safe = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@' | ':');
     let name: String = name
         .chars()
@@ -213,7 +213,7 @@ fn server_name(name: &str) -> String {
     }
 }
 
-fn word(rule: &PermissionRule) -> Option<&'static str> {
+pub(crate) fn word(rule: &PermissionRule) -> Option<&'static str> {
     let target = inner(&rule.display).filter(|text| !matches!(*text, "" | "*" | "**" | "domain:*"));
     let high = is_high(rule.risk.level);
     match (rule.pool.as_str(), target) {
@@ -223,6 +223,14 @@ fn word(rule: &PermissionRule) -> Option<&'static str> {
         ("approval_policy", Some("never" | "on-failure")) => return Some("no prompts"),
         ("sandbox_mode", Some("danger-full-access")) => return Some("no sandbox"),
         ("sandbox_mode", Some("workspace-write")) | ("writable_root", _) => return Some("edits"),
+        // Codex's own profiles; any other is one allowctl can't check (`understood`).
+        ("default_permissions", name) => {
+            return match name.and_then(profile_sandbox) {
+                Some("danger-full-access") => Some("no sandbox"),
+                Some("workspace-write") => Some("edits"),
+                _ => None,
+            }
+        }
         ("network_access", _) => return Some("web"),
         ("approval_policy" | "sandbox_mode" | "approvals_reviewer" | "profile_override", _) => {
             return high.then_some("other")
@@ -253,8 +261,42 @@ pub fn has_unreadable_settings(report: &ScanReport) -> bool {
         .any(|warning| unreadable_path(warning).is_some())
 }
 
+/// Whether allowctl took in every setting that decides what an agent may do. A
+/// file it can't read counts, and so does one it had to skip part of. A warning
+/// nobody listed here counts too: better to say so than to call an agent fine.
+pub(crate) fn understood(scan: &AgentScan) -> bool {
+    const HARMLESS: [&str; 5] = [
+        "loaded trusted project configuration",
+        // The agent skips these too.
+        "is not trusted",
+        "Gemini will not load it",
+        "is not loaded by Gemini",
+        // Shown as more than it is, never less.
+        "allowctl treats it as a broader grant",
+    ];
+    let known_profile = scan
+        .settings
+        .get("default_permissions")
+        .is_some_and(|name| profile_sandbox(name).is_some());
+    scan.warnings.iter().all(|warning| {
+        unreadable_path(warning).is_none()
+            && (HARMLESS.iter().any(|text| warning.contains(text))
+                || (known_profile && warning.starts_with("default_permissions = ")))
+    })
+}
+
+/// The sandbox that one of Codex's own permission profiles stands for.
+pub(crate) fn profile_sandbox(name: &str) -> Option<&'static str> {
+    match name {
+        ":read-only" => Some("read-only"),
+        ":workspace" => Some("workspace-write"),
+        ":danger-full-access" => Some("danger-full-access"),
+        _ => None,
+    }
+}
+
 /// Splits an adapter's "could not parse <path>: <why>" warning.
-fn unreadable_path(warning: &str) -> Option<(&str, &str)> {
+pub(crate) fn unreadable_path(warning: &str) -> Option<(&str, &str)> {
     warning
         .strip_prefix("could not parse ")
         .or_else(|| warning.strip_prefix("could not read "))?
@@ -285,7 +327,7 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
         }
     }
 
-    let mut commands: Vec<(String, bool)> = Vec::new();
+    let commands = commands(scan, effect);
     for rule in scan.grants().filter(|rule| rule.effect == effect) {
         match rule.pool.as_str() {
             // Shown on their own line: being connected is not being pre-approved.
@@ -300,18 +342,8 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
                     "Run any command on this computer".to_string(),
                     rule.risk.level,
                 ),
-                Some(command) => {
-                    let name = command.split_whitespace().next().unwrap_or_default();
-                    let name = name.trim_end_matches(":*");
-                    // A rule can open with a redirect or a pattern, not a program.
-                    let named = name.starts_with(|first: char| first.is_ascii_alphabetic());
-                    let name = if named { name } else { "…" }.to_string();
-                    let high = is_high(rule.risk.level);
-                    match commands.iter_mut().find(|(known, _)| *known == name) {
-                        Some((_, known)) => *known |= high,
-                        None => commands.push((name, high)),
-                    }
-                }
+                // Named together, below.
+                Some(_) => {}
             }
         } else {
             add(describe(rule), rule.risk.level);
@@ -353,7 +385,37 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn is_high(level: RiskLevel) -> bool {
+/// The programs an agent may run by name, and whether each is high risk. `…` is
+/// one that can't be named.
+pub(crate) fn commands(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
+    let mut commands: Vec<(String, bool)> = Vec::new();
+    for rule in scan
+        .grants()
+        .filter(|rule| rule.effect == effect && rule.pool != "core" && is_shell(rule))
+    {
+        let command = match inner(&rule.display) {
+            None | Some("" | "*" | "**") => continue,
+            Some(command) => command,
+        };
+        let name = command.split_whitespace().next().unwrap_or_default();
+        let name = name.trim_end_matches(":*");
+        // A rule can open with a redirect or a pattern, not a program.
+        let named = name.starts_with(|first: char| first.is_ascii_alphabetic());
+        let name = if named { name } else { "…" }.to_string();
+        let high = is_high(rule.risk.level);
+        // Two that can't be named may be two different programs.
+        match commands
+            .iter_mut()
+            .find(|(known, _)| *known == name && name != "…")
+        {
+            Some((_, known)) => *known |= high,
+            None => commands.push((name, high)),
+        }
+    }
+    commands
+}
+
+pub(crate) fn is_high(level: RiskLevel) -> bool {
     matches!(level, RiskLevel::Critical | RiskLevel::High)
 }
 
@@ -382,7 +444,7 @@ fn mode_ability(scan: &AgentScan) -> Option<(&'static str, RiskLevel)> {
     }
 }
 
-fn is_shell(rule: &PermissionRule) -> bool {
+pub(crate) fn is_shell(rule: &PermissionRule) -> bool {
     matches!(
         rule.tool.to_ascii_lowercase().as_str(),
         "bash" | "powershell" | "shell" | "run_shell_command"
@@ -484,7 +546,7 @@ fn folder(pattern: &str) -> &str {
 }
 
 /// `x` in a redacted summary such as `Tool(x)`.
-fn inner(display: &str) -> Option<&str> {
+pub(crate) fn inner(display: &str) -> Option<&str> {
     display.split_once('(')?.1.strip_suffix(')')
 }
 

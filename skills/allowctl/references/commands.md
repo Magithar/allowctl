@@ -58,7 +58,9 @@ One line, never shortened, for a status bar or dashboard, for example
 `Claude: some shell, web, 2 MCP · Codex: 4 MCP`. The most serious agent and
 ability come first, and `5 unchecked` counts unsupported agents. It leaves out plugins, trusted Codex projects, and most read
 access, and does not save the scan. It names no servers unless asked: `--names` prints
-`2 MCP (docs, github)`. For an audit, use `scan`.
+`2 MCP (docs, github)`. `--card` adds a second line of JSON for a dashboard: its
+`problems`, each with a `level` (`high`, `review`, `tidy`) and a `fix`, then the facts per agent. It names
+commands, websites, and servers, never a full command or a path. For an audit, use `scan`.
 
 ### `allowctl mcp [--agent <id>] [--json]`
 
