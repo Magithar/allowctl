@@ -79,7 +79,7 @@ P1 · Prioritize issues reported by early users over this list.
 
 - [ ] **027 — Interactive grant picker.**
 - [ ] **029 — Managed-policy conflict analysis and override reporting.**
-- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. Claude Code 2.1.335 and Codex 0.172.0 connect and list the tools. In a live Claude desktop session (2026-12-24), `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing. `allowctl setup` connects both agents in one step (checked with both real clients), and OpenCode 2.4.5, where `restrict` raised a permission request and changed nothing without an answer. In the OpenCode desktop app (2026-12-24), approving the request applied the lock and a file write was then refused. Still needed: the same check in `bypassPermissions` mode and in Codex, Gemini CLI, and slash commands.
+- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. Claude Code 2.1.335 and Codex 0.172.0 connect and list the tools. In a live Claude desktop session (2026-12-24), `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing. `allowctl setup` connects both agents in one step (checked with both real clients), and OpenCode 2.4.5, where `restrict` raised a permission request and changed nothing without an answer. In the OpenCode desktop app (2026-12-24), approving the request applied the lock and a file write was then refused. In Codex 0.172.0, `restrict` raised an approval request; accepting applied the lock and declining changed nothing. Still needed: the same check in `bypassPermissions` mode, Gemini CLI, and slash commands.
 - [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.**
 - [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
 - [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
@@ -90,7 +90,7 @@ P1 · Prioritize issues reported by early users over this list.
 ## v1.0 — Stable free release
 
 - [ ] **F01 — Resolve significant compatibility issues reported by users.**
-- [ ] **F02 — Live regression checks against current agent versions.** Claude Code: weekly workflow added (needs the token secret). Still needed: a model-driven Codex session, and Gemini CLI.
+- [ ] **F02 — Live regression checks against current agent versions.** Claude Code: weekly workflow added (needs the token secret). Codex: checked by hand with a scripted model on 0.172.0. Still needed: a scheduled Codex check, and Gemini CLI.
 - [ ] **F03 — Automated, repeatable release pipeline.** Builds, attestations, npm publish, changelog.
 - [ ] **F04 — Stable command semantics, JSON schema, and exit codes.**
 - [ ] **F05 — Complete documentation of security guarantees and limits.**
@@ -118,7 +118,7 @@ Potential Pro, research only (no implementation, no release date):
 
 - Independent human authorization for `restore` and future `grant` is not solved; same-user signals are not trusted.
 - Gemini CLI is superseded upstream by Antigravity CLI; decide whether to keep Gemini support in maintenance mode.
-- Codex enforcement is verified through configuration resolution, not a model-driven `codex exec` session.
+- Codex 0.172.0 was checked with scripted-model sessions (`codex exec` and `codex app-server`), not on a schedule and not in the desktop app's own window.
 
 ## Maintenance
 

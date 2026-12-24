@@ -366,6 +366,33 @@ pub fn git_root(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The main checkout that the linked git worktree at `root` belongs to.
+pub fn main_worktree(root: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(root.join(".git")).ok()?;
+    let git_dir = root.join(link.trim().strip_prefix("gitdir:")?.trim());
+    // Submodules also have a `.git` file, but no `commondir`.
+    let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let common = std::fs::canonicalize(git_dir.join(common.trim())).ok()?;
+    common.parent().map(Path::to_path_buf)
+}
+
+/// Linked git worktrees of the main checkout at `root`.
+pub fn linked_worktrees(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root.join(".git/worktrees")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let link = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
+            Some(entry.path().join(link.trim()).parent()?.to_path_buf())
+        })
+        .filter(|path| path.is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
 pub fn is_within(path: &Path, parent: &Path) -> bool {
     path.starts_with(parent)
 }

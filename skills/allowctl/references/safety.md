@@ -41,6 +41,7 @@ ask. Do not retry with more permissive flags.
 | MCP tools | denied | denied |
 | Network tools | denied | preserved |
 | Additional read roots | removed | preserved |
+| Codex approval reviewer | `user` | `user` |
 | Codex project trust | revoked | preserved |
 | Gemini trusted folders | reported, not edited | reported, not edited |
 
@@ -56,7 +57,7 @@ control. It is not necessarily a bug. Common sources:
 - **Claude Code:** OAuth credentials, live sessions, hooks, plugins, runtime flags,
   managed settings, `~/.claude.json` project grants, and the dynamic tool surface of
   MCP servers. Managed MCP servers are not shadowed.
-- **Codex:** OAuth credentials, running sessions, execution-policy rule files, beta
+- **Codex:** settings of other trusted projects under `readonly`, OAuth credentials, running sessions, execution-policy rule files, beta
   permission profiles, managed configuration, and per-profile config that is only
   active at launch. Approval policy and sandbox settings reduce access but are not a
   kernel sandbox.

@@ -1134,6 +1134,24 @@ fn codex_violations(scan: &AgentScan, profile: Profile, violations: &mut Vec<Pol
             .controllable(setting_is_controllable(scan, "approval_policy")),
         );
     }
+    if let Some(reviewer) = scan
+        .settings
+        .get("approvals_reviewer")
+        .filter(|reviewer| *reviewer != "user")
+    {
+        violations.push(
+            PolicyViolation::new(
+                AgentId::Codex,
+                RiskLevel::High,
+                format!(
+                    "approvals_reviewer is {} instead of user",
+                    allowctl_core::redact::text(reviewer)
+                ),
+                scan.setting_sources.get("approvals_reviewer").cloned(),
+            )
+            .controllable(setting_is_controllable(scan, "approvals_reviewer")),
+        );
+    }
     let sandbox = scan.settings.get("sandbox_mode").map(String::as_str);
     if sandbox != Some("read-only") {
         violations.push(

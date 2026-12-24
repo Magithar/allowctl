@@ -64,7 +64,7 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 | Agent | Status | Last tested version | Evidence |
 | --- | --- | --- | --- |
 | Claude Code | Supported | 2.1.335 (2026-12-24) | A live runtime check on macOS (also passed on 2.1.296, 2026-10-25): after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](docs/p0-audit.md#058-claude-code-runtime-enforcement-test)) |
-| OpenAI Codex | Supported | 0.155.1 (2026-10-21) | The effective sandbox was checked with `codex debug prompt-input` for each config layer. On 0.172.0 (2026-12-24) only the user-level config was rechecked: after `off`, Codex reported a read-only sandbox. No model-driven `codex exec` session was run ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
+| OpenAI Codex | Supported | 0.172.0 (2026-12-24) | The real program on macOS, driven by a scripted local model: after `readonly` and after `off`, file writes, a patch, command network access, and an MCP tool were all refused, also with a trusted project that allowed everything (locked from inside that project). A request to leave the sandbox went to the user, and declining it changed nothing. On 0.155.1 only the effective sandbox was checked, for each config layer ([p0-audit 057](docs/p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
 | OpenCode | Supported from 2.2.3 | 2.4.5 (2026-12-24) | The real program on macOS, driven by a scripted local model with `--auto`: after `readonly` and after `off`, file writes, edits, commands, subagents, and an MCP tool were all refused. The `readonly` run used a project whose own settings allowed everything; `undo` returned the file byte for byte. OpenCode 1.x was not run; see [OpenCode](#opencode) |
 | Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
 
@@ -204,6 +204,7 @@ This connects allowctl to Claude Code, Codex, and OpenCode. Start a new session 
 - **It turns itself off.** `off` and `readonly` block MCP tools, including this server.
 - **Results go to your agent's model.** They include file paths, settings, and redacted rule summaries.
 - **OpenCode.** `setup` sets `allowctl_restrict` to `ask`. Choose "Allow once", so that it asks every time; in the app, it is under the small arrow next to "Allow always". OpenCode skips that question when it runs with `--auto`, after you choose "Allow always", or when a project's own settings allow the tool.
+- **Codex.** If `approvals_reviewer` is `auto_review`, a model answers the approval request instead of you, until the restrictions are applied.
 - **Custom locations in Codex.** Codex does not pass every environment variable to MCP servers. `setup` lists the ones you have set (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ALLOWCTL_HOME`); run it again if that changes.
 
 ### Shell completions
@@ -235,6 +236,7 @@ When a grant target is used, `verify` checks only the selected grants and does n
 | Network tools | denied | preserved |
 | Additional read roots | removed | preserved |
 | Codex approval policy | `on-request` | `on-request` |
+| Codex approval reviewer | `user` | `user` |
 | Codex sandbox | `read-only` | `read-only` |
 | Codex writable roots | removed | removed |
 | Codex project trust | revoked | preserved |
@@ -246,6 +248,11 @@ When a grant target is used, `verify` checks only the selected grants and does n
 | OpenCode policies | shell, edits, subagents, web, MCP denied | shell, edits, subagents, MCP denied |
 
 Claude Code deny rules, `defaultMode: default`, and `disableBypassPermissionsMode` are written to the user settings file (`~/.claude/settings.json`, created if missing), the only file Claude Code loads in every project; deny rules there override allow rules from any scope. Project files in the working directory that set an auto-approving mode are reset to `default`. Existing unrelated keys, comments (Codex TOML), and unrelated permission rules are preserved. `~/.claude.json` and `.mcp.json` are scanned but never rewritten. MCP tools are denied with `mcp__*`; revoking a project `.mcp.json` server also adds it to `disabledMcpjsonServers` so Claude Code does not start it. Use `allowctl mcp` to inspect server status.
+
+### Codex
+
+- **`readonly` keeps projects trusted**, and Codex applies a trusted project's own `.codex/config.toml` over yours. allowctl restricts the project you run it in. For other trusted projects and their git worktrees, it reads the file in the top folder and reports `INCOMPLETE` if it could undo the restrictions. Settings deeper inside those projects are not checked. `off` stops trusting all of them.
+- **Who approves.** Codex can let a model answer approval requests (`approvals_reviewer`). allowctl sets that back to you. The launch flag `--approve-for-me` still turns it on for one session.
 
 ### OpenCode
 
