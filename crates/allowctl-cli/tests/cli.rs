@@ -966,6 +966,26 @@ fn codex_default_permissions_override_is_not_reported_as_read_only() {
 }
 
 #[test]
+fn claude_project_permissions_are_found_however_the_folder_is_written() {
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    let native = escaped(&fixture.project);
+    // As Claude Code writes it on Windows.
+    let slashes = fixture.project.display().to_string().replace('\\', "/");
+    for folder in [native, slashes] {
+        fs::write(
+            fixture.home.join(".claude.json"),
+            format!(r#"{{"projects":{{"{folder}":{{"allowedTools":["Bash(rm:*)"]}},"/other":{{"allowedTools":["Write"]}}}}}}"#),
+        )
+        .unwrap();
+        let scan = fixture.json(&["scan", "--all", "--json"]);
+        let text = agent(&scan, "claude_code")["permissions"].to_string();
+        assert!(text.contains("Bash(rm"), "{folder}: {text}");
+        assert!(!text.contains("Write"), "{folder}: {text}");
+    }
+}
+
+#[test]
 fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
     let fixture = Fixture::new();
     mark_git_root(&fixture.project);
@@ -988,9 +1008,7 @@ fn codex_layers_below_a_trusted_git_root_are_loaded_and_restricted() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|source| source["path"]
-            .as_str()
-            .unwrap()
+        .any(|source| Path::new(source["path"].as_str().unwrap())
             .ends_with("project/service/.codex/config.toml")));
 
     let output = fixture.run_in(&child, &["readonly", "--agent", "codex", "--yes"]);

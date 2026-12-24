@@ -826,18 +826,10 @@ fn collect_claude_json(
         collect_mcp_servers(source, servers, permissions, findings, unknown_access, None);
     }
 
-    let cwd = ctx.cwd.to_string_lossy().to_string();
-    let canonical_cwd = std::fs::canonicalize(&ctx.cwd)
-        .ok()
-        .map(|path| path.to_string_lossy().to_string());
-
     if let Some(Value::Object(projects)) = object.get("projects") {
         for (project_path, project_value) in projects {
-            let matches = project_path == &cwd
-                || canonical_cwd
-                    .as_deref()
-                    .is_some_and(|canonical| project_path == canonical);
-            if !matches {
+            // Windows writes the same folder with either slash, and in any case.
+            if !fsutil::same_file(Path::new(project_path), &ctx.cwd) {
                 continue;
             }
             let Some(project) = project_value.as_object() else {
