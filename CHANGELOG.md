@@ -22,6 +22,7 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - `off` and `readonly` cover every installed supported agent when no target is given.
 - `serve`: a local MCP server that lets Claude Code, Codex, and OpenCode scan, preview, restrict, and verify. Restricting needs the user's approval in the agent and must match a preview. It cannot restore access.
 - OpenCode: restrictions are global `policies`, which a project, `--auto`, or a saved approval cannot override. Comments in `opencode.jsonc` are kept.
+- `diff` compares only the agents that both scans covered, and names the others.
 - `completions` for bash, zsh, fish, PowerShell, and Elvish.
 - npm package `allowctl` with prebuilt binaries for macOS, Linux, and Windows (experimental) on x64 and arm64. Linux binaries are statically linked.
 - Agent Skill in `skills/allowctl/` for read-only-by-default permission audits.
