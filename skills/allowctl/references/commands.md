@@ -19,6 +19,8 @@ Agent IDs accepted by `--agent`:
 - `gemini` — Gemini CLI
 - `opencode` — OpenCode
 
+JSON output uses `claude_code`, `codex`, `gemini_cli`, and `opencode` instead.
+
 ## Read-only inspection
 
 ### `allowctl scan [--all] [--agent <id>] [--json]`
@@ -47,8 +49,8 @@ text is deliberately not serialized. Use `display` and `id` in reports.
 ### `allowctl status [--json]`
 
 Compact risk view across agents: counts by severity and highest-risk grants. This is
-the fastest read-only answer to "how exposed is this machine?" It does not provide
-the full source/coverage detail of `scan`.
+the fastest read-only answer to "how exposed is this machine?" The table leaves out the
+source and coverage detail of `scan`; with `--json` it prints the same report as `scan`.
 
 ### `allowctl mcp [--agent <id>] [--json]`
 
@@ -69,9 +71,14 @@ Inventories MCP servers as `enabled`, `disabled`, or `blocked`.
 
 ### `allowctl diff [--json]`
 
-Compares the two most recent saved scans. A dry-run also saves a scan, so the
+Compares the two most recent saved scans. A dry-run and `verify` also save scans, so the
 comparison may include a planning scan as well as an applied change. Use it to explain
 what changed, not as proof that a write occurred.
+
+The two scans may cover different agents. After `allowctl readonly --agent claude`, for
+example, the planning scan covers Claude Code only and the check that follows covers
+every agent, so the other agents' permissions are listed as added although nothing
+about them changed. Compare two `allowctl scan --all` runs to avoid this.
 
 ### `allowctl completions <bash|zsh|fish|powershell|elvish>`
 
@@ -150,24 +157,40 @@ Exit code `2` means verification is not clean. Distinguish `control_failures` fr
 ### `allowctl restore [--snapshot <id>] [--force] [--yes]`
 
 Restores a snapshot. **The default is the latest snapshot not yet restored,
-which may not be the one you intend.** Repeating it undoes earlier changes one at a time. Always pass the snapshot ID returned by the apply operation you are
-undoing. If the ID is unknown, do not run `restore`; inspect the operation output or
-ask the user.
+which may not be the one you intend.** Repeating it undoes earlier changes one at a
+time. Always pass the snapshot ID returned by the apply operation you are undoing. If
+the ID is unknown, do not run `restore`; inspect the operation output or ask the user.
+`allowctl undo` is the same command.
 
 Restore refuses to overwrite files that changed after the snapshot unless `--force`
 is passed. `--force` can discard unrelated edits and must be an explicit user choice.
 
+| JSON field | Meaning |
+| --- | --- |
+| `restore_id` | Identifier for this restore. |
+| `snapshot_id`, `source_operation_id`, `profile` | The snapshot restored and the operation that created it. |
+| `forced` | Whether `--force` was used. |
+| `remaining_snapshot_id` | The next snapshot that can be undone, or `null`. |
+| `files[]` | `path`, `before_hash`, `after_hash`. |
+
 ### `allowctl setup [--agent claude|codex|opencode] [--yes]`
 
-Registers `allowctl serve` as an MCP server in Claude Code, Codex, and OpenCode. This changes agent
-configuration, so run it only when the user asks for it.
+Registers `allowctl serve` as an MCP server in Claude Code, Codex, and OpenCode. This
+changes agent configuration, so run it only when the user asks for it. It takes no
+snapshot, so `restore` does not undo it. It refuses to run under `npx` or while
+restrictions are in place.
+
+With `--json` it returns `agents[]` with `agent`, `status` (`connected`,
+`already_connected`, or `not_connected`), and `reason`. It exits `1` if any agent could
+not be connected.
 
 ### `allowctl serve`
 
 Runs a local MCP server with `scan`, `preview`, `restrict`, and `verify`. The agent
 starts it; do not run it in a shell. If these tools are available, prefer them to shell
 commands. Show the user the `preview` result before calling `restrict` with its
-`plan_id` and `what_will_change`, both copied exactly. There is no restore tool: tell the user to run `allowctl undo`.
+`plan_id` and `what_will_change`, both copied exactly. There is no restore tool: tell
+the user to run `allowctl undo`.
 
 ## Standard safe sequence
 
@@ -197,7 +220,7 @@ allowctl restore --snapshot <snapshot-id> --yes --json
 | --- | --- |
 | `0` | Success. `off`/`readonly` can exit `0` while reporting `INCOMPLETE` residual access. |
 | `1` | Operational error: I/O, parse failure, conflict, unsafe path, or missing state. |
-| `2` | Verification failure, or a refused non-interactive mutation without `--yes`. |
+| `2` | Verification failure, a refused non-interactive mutation without `--yes`, or an invalid request: an unknown flag, targets that cannot be combined, or an agent the command does not cover. |
 
-`verify` exits `2` for failed checks and for residual access outside allowctl's
+Read the error text before treating `2` as a failed check. `verify` exits `2` for failed checks and for residual access outside allowctl's
 control. `off` and `readonly` exit `2` only when a controllable check fails.

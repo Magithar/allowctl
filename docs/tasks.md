@@ -2,7 +2,7 @@
 
 Roadmap for a free, open-source launch. This file is the source of truth for task status; `docs/implementation-plan.md` records the implementation rationale.
 
-Last reconciled: 2026-12-24 (after the pre-release review)
+Last reconciled: 2026-12-24 (after PR #13)
 
 ## Strategy
 
@@ -25,13 +25,14 @@ Scope rules for every release:
 
 ## Baseline — completed
 
-P0 discovery, lockdown, and recovery for Claude Code and Codex (001–024), verified in `docs/p0-audit.md`. Added since then, on PR #2:
+P0 discovery, lockdown, and recovery for Claude Code and Codex (001–024), verified in `docs/p0-audit.md`. Added since then, on PR #2 except where noted:
 
-- **OpenCode adapter** — scan, `off`, `readonly`, `revoke`, `verify`, `undo`, and `setup`, checked against the real 2.4.5 program.
 - **025** — Gemini CLI adapter (discovery, lockdown, verify, restore). Fixture-tested; shipped as preview.
 - **026** — MCP inventory (`allowctl mcp`), Claude MCP deny coverage, `disabledMcpjsonServers` enforcement.
 - **031** — npm wrapper, six platform packages, shell completions.
 - **032** — Agent Skill (`skills/allowctl/`) with read-only-by-default workflows.
+- **OpenCode adapter** (PR #11) — scan, `off`, `readonly`, `revoke`, `verify`, `undo`, and `setup`, checked against the real 2.4.5 program.
+- **Codex live check** (PR #13) — real 0.172.0 program with a scripted model; closed three false `PASS` results.
 
 ## v0.1 — Public developer preview
 
@@ -48,20 +49,20 @@ P0 · Claude Code and Codex supported, Gemini CLI preview. Working install paths
 - [x] **A07 — Edit each configuration file once, whatever path names it.** Found by B06: with HOME reached through a symbolic link (macOS `/var` → `/private/var`) and the working directory at HOME, the user and project Claude settings were one file, planned as two edits, and the second replaced the first. `verify` reported FAIL, so there was no false PASS. Config sources are now deduplicated by file identity in all three adapters, and planning and apply refuse two edits to one file.
 
 - [x] **A08 — Fix the pre-release review findings.** (1) An allowed `PowerShell` rule survived `off` and `readonly` with a `PASS`. (2) Invalid settings such as `"allow": "Bash"`, which Claude Code can reject along with the deny rules, passed; they are now refused. (3) `restore` reported a false conflict after a repeated `off`, and could not unwind `readonly` followed by `off`. (4) Command settings such as `statusLine`, and unrecognized tools, passed; they are now `INCOMPLETE`. (5) A closed pipe crashed the CLI. (6) `chrono`, unmaintained, was replaced by `jiff`; CI now runs `cargo audit`. Each code fix has a regression test.
-- [ ] **A09 — Live check of the fixed build in CI.** The weekly workflow had only ever skipped, and named a package that does not exist (`allowctl-cli`), so it could not have built. The name is fixed. Needs the `CLAUDE_CODE_OAUTH_TOKEN` secret and one passing run. Claude Code was last checked at 2.1.296.
+- [ ] **A09 — Live check of the fixed build in CI.** The weekly workflow had only ever skipped, and named a package that does not exist (`allowctl-cli`), so it could not have built. The name is fixed. Needs the `CLAUDE_CODE_OAUTH_TOKEN` secret, which is not set as of 2026-12-24, and one passing run; until then a green run means the check was skipped. By hand, Claude Code was last checked at 2.1.335 (README compatibility table; the detailed record in `docs/p0-audit.md` stops at 2.1.296).
 
 ### Distribute
 
 - [x] **B01 — CLI help, exit codes, examples.**
 - [x] **B02 — macOS arm64 and x64 release builds.** Built by the first release test run.
-- [x] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Linux targets are now static musl binaries, checked by the release workflow. The arm64 build passed scan → off → verify → restore on Ubuntu 20.04, Debian 11, and Alpine 3.20; The release test run confirmed both builds static, and both passed the B06 checks.
+- [x] **B03 — Linux x64 and arm64 builds compatible with older glibc.** Linux targets are now static musl binaries, checked by the release workflow. The arm64 build passed scan → off → verify → restore on Ubuntu 20.04, Debian 11, and Alpine 3.20. The release test run confirmed both builds static, and both passed the B06 checks.
 - [x] **B05 — npm wrapper over platform binaries.** No install scripts, enforced in CI. LICENSE included in tarballs.
 - [x] **B06 — Verify first-time installs in clean environments.** Release test run [40196039664](https://github.com/Magithar/allowctl/actions/runs/40196039664) (2026-10-25, `publish` unchecked), all checksums verified. Each install ran `--version`, `scan`, `off --dry-run` (no write), `off` without `--yes` (exit 2), `off --yes`, `verify` (PASS), `restore` (byte-identical), and `completions` in an isolated home:
   - Archives, x64 and arm64, on Ubuntu 20.04, Debian 11, and Alpine 3.20: pass.
   - `npm install -g` from the tarballs on Node 18 (Debian 11, arm64) and Node 22 (Alpine, x64): pass. Project install with `npx`: pass; without the platform package the wrapper exits 1 with instructions.
   - macOS archives, arm64 and x86_64 under Rosetta: pass after A07.
   - Not covered: Windows (built, not run), installing from the npm registry (B09), and Gatekeeper on browser downloads (D02).
-- [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. Not yet run. Attestations require the repository to be public.
+- [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. The archives were built by the B06 test run; the attestation and draft release steps have not run yet. Attestations require the repository to be public.
 - [x] **B08 — Tags, versioning, and CHANGELOG.** `CHANGELOG.md` added; CI and the release workflow fail if it has no section for the workspace version; release jobs check that the tag matches the version. Tagging `v0.1.0` is part of shipping.
 - [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment.
 - [x] **B11 — Live Claude Code check on the release candidate.** 2026-10-25, allowctl `453a5d2`, Claude Code 2.1.296: after `readonly`, Write and Bash could not run, including with both bypass flags. `scripts/claude-runtime-check.sh` now saves its token so reruns need no sign-in. Verdict INCOMPLETE from the server policy cache (E05). The check now also tests `off` with the same three sessions and that `restore` returns settings byte for byte; `.github/workflows/claude-runtime-check.yml` runs it weekly and on demand once the `CLAUDE_CODE_OAUTH_TOKEN` secret is set. Live run on `2be0a01`: `off` also held in all three sessions, and restore was byte-identical.
@@ -79,7 +80,12 @@ P1 · Prioritize issues reported by early users over this list.
 
 - [ ] **027 — Interactive grant picker.**
 - [ ] **029 — Managed-policy conflict analysis and override reporting.**
-- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. Claude Code 2.1.335 and Codex 0.172.0 connect and list the tools. In a live Claude desktop session (2026-12-24), `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing. `allowctl setup` connects both agents in one step (checked with both real clients), and OpenCode 2.4.5, where `restrict` raised a permission request and changed nothing without an answer. In the OpenCode desktop app (2026-12-24), approving the request applied the lock and a file write was then refused. In Codex 0.172.0, `restrict` raised an approval request; accepting applied the lock and declining changed nothing. Still needed: the same check in `bypassPermissions` mode, Gemini CLI, and slash commands.
+- [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. `allowctl setup` connects Claude Code, Codex, and OpenCode in one step. Checked with the real clients on 2026-12-24:
+  - Claude Code 2.1.335: connects and lists the tools. In the desktop app, `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing.
+  - Codex 0.172.0: `restrict` raised an approval request; accepting applied the lock and declining changed nothing.
+  - OpenCode 2.4.5: `restrict` raised a permission request and changed nothing without an answer. In the desktop app, approving it applied the lock and a file write was then refused.
+
+  Still needed: the same check in `bypassPermissions` mode, Gemini CLI, and slash commands.
 - [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.**
 - [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
 - [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
@@ -115,7 +121,6 @@ Potential Pro, research only (no implementation, no release date):
 ## Open decisions
 
 - OpenCode 1.x has not been run against allowctl; its behavior is taken from its source (1.19.6).
-
 - Independent human authorization for `restore` and future `grant` is not solved; same-user signals are not trusted.
 - Gemini CLI is superseded upstream by Antigravity CLI; decide whether to keep Gemini support in maintenance mode.
 - Codex 0.172.0 was checked with scripted-model sessions (`codex exec` and `codex app-server`), not on a schedule and not in the desktop app's own window.

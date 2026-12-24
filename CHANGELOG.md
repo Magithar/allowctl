@@ -13,11 +13,11 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - `scan`, `status`, and `diff`: discover persistent permissions for Claude Code, Codex, OpenCode, and Gemini CLI across user, project, system, and managed configuration, with risk classification and explicit coverage limits.
 - `off`, `readonly`, and `revoke --grant`: dry-run plans, owner-only snapshots, atomic edits, and conflict detection before any write.
 - `verify`: re-checks the applied policy and reports `INCOMPLETE` or `FAIL`, never `PASS`, when access outside allowctl's control remains.
-- `restore`: returns configuration to a snapshot and refuses to overwrite unrelated edits unless `--force` is given. Without `--snapshot` it undoes the latest change, and repeating it undoes earlier ones.
+- `restore` (alias `undo`): returns configuration to a snapshot and refuses to overwrite unrelated edits unless `--force` is given. Without `--snapshot` it undoes the latest change, and repeating it undoes earlier ones.
 - `mcp`: MCP server inventory with enabled, disabled, and blocked status.
 - Detection of unsupported agents (Cursor, GitHub Copilot CLI, Grok Build, Windsurf, and others) by their configuration location. `scan`, `status`, and `verify` name them and state that their permissions were not checked; JSON output lists them under `unsupported_agents`. Their files are never read or modified.
 - `allowctl` on its own shows what your agents can do and offers to make them read-only.
-- `setup` connects allowctl to Claude Code, Codex, and OpenCode in one step.
+- `setup` connects allowctl to Claude Code, Codex, and OpenCode in one step. It takes no snapshot, so `undo` does not remove the connection.
 - Plain-English output by default; `--details` prints every rule, path, and check. `--json` is unchanged.
 - `off` and `readonly` cover every installed supported agent when no target is given.
 - `serve`: a local MCP server that lets Claude Code, Codex, and OpenCode scan, preview, restrict, and verify. Restricting needs the user's approval in the agent and must match a preview. It cannot restore access.
@@ -31,7 +31,7 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - `off` and `readonly` keep a stricter existing mode (Claude Code `plan` or `dontAsk`, Gemini CLI `plan`) instead of resetting it to `default`.
 - `off` and `readonly` deny Claude Code's `PowerShell` and `Workflow` tools as well as `Bash`; `off` also denies `Monitor`.
 - `off` and `readonly` send Codex approval requests back to the user when `approvals_reviewer` lets a model answer them.
-- `verify` never reports `PASS` when another trusted Codex project has settings that could undo the restrictions.
+- `verify` never reports `PASS` when another trusted Codex project, or one of its git worktrees, has settings that could undo the restrictions.
 - `verify` never reports `PASS` when Claude Code settings contain invalid values, an allow rule for an unrecognized tool, or a command that runs outside the permission system (`statusLine`, `awsAuthRefresh`, and similar).
 - Raw permission-rule text is never printed or persisted outside snapshots; output uses redacted summaries.
 - State, snapshots, and receipts are owner-only (`0700` directories, `0600` files). Symlinked configuration is never modified.
