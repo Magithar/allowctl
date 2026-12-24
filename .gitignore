@@ -1,4 +1,9 @@
 /target
+
+# Local notes, and modBOARD's board
+/reports/
+/research_notes/
+/.modboard/
 **/*.rs.bk
 .DS_Store
 
