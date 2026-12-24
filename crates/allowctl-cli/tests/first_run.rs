@@ -105,6 +105,76 @@ fn a_connected_mcp_server_is_not_called_pre_approved() {
 }
 
 #[test]
+fn status_line_is_one_short_line_and_saves_nothing() {
+    let home = Home::new().with_codex(
+        "[mcp_servers.docs]\ncommand = \"x\"\n[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n",
+    );
+    assert_eq!(
+        home.ok(&["status", "--line"]),
+        "Claude: any shell, edits, MCP tools · Codex: 1 MCP\n"
+    );
+    assert!(!home.root.join(".allowctl").exists());
+
+    // Polling it must not move the scan that `diff` compares against.
+    home.ok(&["scan"]);
+    let scans = || {
+        fs::read_dir(home.root.join(".allowctl/scans"))
+            .unwrap()
+            .count()
+    };
+    let before = scans();
+    home.ok(&["status", "--line"]);
+    assert_eq!(scans(), before);
+    home.ok(&["status"]);
+    assert_eq!(scans(), before + 1);
+}
+
+#[test]
+fn status_line_counts_what_does_not_fit() {
+    let home = Home::new().with_codex(
+        "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n[mcp_servers.docs]\ncommand = \"x\"\n",
+    );
+    let rules = r#"{"permissions":{"allow":["Bash(*)","Edit","WebSearch","Agent","mcp__github__create_issue"]}}"#;
+    fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
+    fs::create_dir_all(home.root.join(".cursor")).unwrap();
+    let text = home.ok(&["status", "--line"]);
+    assert!(text.trim_end().chars().count() <= 60, "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.starts_with("Codex: no sandbox"), "{text}");
+    assert!(text.contains("Claude: any shell"), "{text}");
+    assert!(text.contains(" +"), "{text}");
+    assert!(!text.contains("unchecked"), "{text}");
+
+    fs::remove_file(home.codex()).unwrap();
+    fs::write(home.root.join(".claude/settings.json"), "{}").unwrap();
+    assert_eq!(
+        home.ok(&["status", "--line"]),
+        "nothing pre-approved · 1 unchecked\n"
+    );
+}
+
+#[test]
+fn status_line_never_reads_as_clear_when_it_cannot_tell() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    fs::write(&settings, "{}").unwrap();
+    assert_eq!(home.ok(&["status", "--line"]), "nothing pre-approved\n");
+
+    fs::write(&settings, "{ not json").unwrap();
+    assert_eq!(home.ok(&["status", "--line"]), "Claude: unreadable\n");
+
+    fs::write(
+        &settings,
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+    )
+    .unwrap();
+    assert_eq!(home.ok(&["status", "--line"]), "Claude: anything\n");
+
+    let json = home.run(&["status", "--line", "--json"]);
+    assert!(!json.status.success());
+}
+
+#[test]
 fn awkward_rules_still_read_like_sentences() {
     let home = Home::new();
     let rules = r#"{"permissions":{"allow":["Bash(2>&1 ls)","Bash(git status)","Bash(ls:*)","Bash(nohup:*)","Read(//tmp/**)","Read(/tmp)","Edit(src/**)"]}}"#;

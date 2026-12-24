@@ -69,7 +69,13 @@ enum Command {
         agent: Option<AgentId>,
     },
     #[command(about = "Show a compact risk table")]
-    Status,
+    Status {
+        #[arg(
+            long,
+            help = "Print one short line for a status bar or dashboard, without saving the scan"
+        )]
+        line: bool,
+    },
     #[command(about = "List connected tools (MCP servers)")]
     Mcp {
         #[arg(long, value_parser = parse_agent, help = "Inspect one agent")]
@@ -244,6 +250,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 
     let ctx = DiscoveryContext::from_env()?;
+    // Before the store opens: something may run this every few seconds, and a saved
+    // scan would replace the one `diff` compares against.
+    if let Some(Command::Status { line: true }) = &cli.command {
+        if cli.json || cli.details {
+            return Err(Error::policy(
+                "--line cannot be combined with --json or --details",
+            ));
+        }
+        println!("{}", plain::line(&allowctl_policy::scan(&ctx, None)?));
+        return Ok(ExitCode::SUCCESS);
+    }
     let store = Store::open(&ctx.allowctl_home)?;
 
     let view = View {
@@ -273,7 +290,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Status => {
+        Command::Status { .. } => {
             let report = allowctl_policy::scan(&ctx, None)?;
             store.save_scan(&report)?;
             if cli.json {

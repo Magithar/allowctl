@@ -4,6 +4,10 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- `status --line`: one line of at most 60 characters saying what agents can do without asking, for a status bar or a dashboard such as modBOARD. It names no paths, rules, or servers, and does not save the scan, so running it often leaves `diff` alone.
+
 ## [0.1.0] - Unreleased
 
 First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are supported; Gemini CLI is a preview. See the compatibility matrix in the README for tested versions.
