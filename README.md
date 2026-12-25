@@ -240,8 +240,8 @@ npx allowctl scan --all
 **Without Node.js, on macOS or Linux:** paste this in a terminal. It downloads allowctl from [GitHub Releases](https://github.com/Magithar/allowctl/releases), checks the file, and asks for your password to put it in `/usr/local/bin`:
 
 ```sh
-file="allowctl-v0.1.0-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
-url="https://github.com/Magithar/allowctl/releases/download/v0.1.0"
+file="allowctl-v0.1.1-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
+url="https://github.com/Magithar/allowctl/releases/download/v0.1.1"
 curl -fsSLO "$url/$file.tar.gz" &&
   curl -fsSL "$url/SHA256SUMS" | grep "$file" | shasum -a 256 -c &&
   tar -xzf "$file.tar.gz" &&
@@ -312,6 +312,8 @@ Build npm tarballs for one or more Rust targets:
 ```sh
 ./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-musl
 ```
+
+See [the npm package](docs/npm-package.md) for how it works and how it is published.
 
 ## Security
 
