@@ -113,10 +113,42 @@ pub fn atomic_write(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<(
     #[cfg(not(unix))]
     let _ = mode;
 
-    temp.persist(path)
-        .map_err(|error| Error::io(path, error.error))?;
+    replace(temp, path)?;
     sync_parent(path)?;
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    temp.persist(path)
+        .map(drop)
+        .map_err(|error| Error::io(path, error.error))
+}
+
+/// Windows refuses to replace a file while another program has it open, even for
+/// the moment it takes to read it, so try again for up to a second.
+#[cfg(windows)]
+fn replace(mut temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+    const IN_USE: [i32; 2] = [5, 32];
+    let mut tries = 0;
+    loop {
+        match temp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let in_use = error
+                    .error
+                    .raw_os_error()
+                    .is_some_and(|code| IN_USE.contains(&code));
+                if !in_use || tries == 50 {
+                    return Err(Error::io(path, error.error));
+                }
+                temp = error.file;
+            }
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 pub fn remove_regular_file(path: &Path) -> Result<()> {

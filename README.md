@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/Magithar/allowctl/actions/workflows/ci.yml"><img src="https://github.com/Magithar/allowctl/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache 2.0"/></a>
-  <a href="https://rustup.rs"><img src="https://img.shields.io/badge/Rust-1.85%2B-orange.svg" alt="Rust 1.85 or newer"/></a>
+  <a href="https://rustup.rs"><img src="https://img.shields.io/badge/Rust-1.89%2B-orange.svg" alt="Rust 1.89 or newer"/></a>
 </p>
 
 <p align="center">
@@ -42,21 +42,13 @@ It runs only on your computer and needs no account or token. Ready? [Install it]
 
 ## Install
 
-**On macOS or Linux**, open a terminal and paste this. It downloads allowctl from [GitHub Releases](https://github.com/Magithar/allowctl/releases), checks the file, and asks for your password to put it in `/usr/local/bin`:
+You need [Node.js](https://nodejs.org) 18 or newer. Open a terminal and run:
 
 ```sh
-file="allowctl-v0.1.0-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
-url="https://github.com/Magithar/allowctl/releases/download/v0.1.0"
-curl -fsSLO "$url/$file.tar.gz" &&
-  curl -fsSL "$url/SHA256SUMS" | grep "$file" | shasum -a 256 -c &&
-  tar -xzf "$file.tar.gz" &&
-  sudo mkdir -p /usr/local/bin &&
-  sudo mv "$file/allowctl" /usr/local/bin/
+npm install --global allowctl
 ```
 
-**On Windows** (experimental), or to build it with Rust, see [more ways to install](#more-ways-to-install).
-
-`allowctl` is not on npm yet. A package with that name there is not ours until this page says so.
+No Node.js? See [more ways to install](#more-ways-to-install).
 
 If you later see `command not found`, see [Something not working?](#something-not-working)
 
@@ -200,7 +192,7 @@ More in [state and safety](docs/reference.md#state-and-safety) and the [threat m
 
 ## Something not working?
 
-**`command not found: allowctl`**: open a new terminal and try again. If you installed with Cargo, your terminal doesn't know where Cargo installs programs. Run this once, then try again (on Linux, use `~/.bashrc` instead of `~/.zshrc`):
+**`command not found: allowctl`**: if you installed with npm, open a new terminal and try again. If you installed with Cargo, your terminal doesn't know where Cargo installs programs. Run this once, then try again (on Linux, use `~/.bashrc` instead of `~/.zshrc`):
 
 ```sh
 echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
@@ -239,12 +231,30 @@ It runs on macOS and Linux. [Windows support](docs/reference.md#platforms) is ex
 
 ## More ways to install
 
+**Try it without installing** (Node.js 18 or newer):
+
+```sh
+npx allowctl scan --all
+```
+
+**Without Node.js, on macOS or Linux:** paste this in a terminal. It downloads allowctl from [GitHub Releases](https://github.com/Magithar/allowctl/releases), checks the file, and asks for your password to put it in `/usr/local/bin`:
+
+```sh
+file="allowctl-v0.1.0-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
+url="https://github.com/Magithar/allowctl/releases/download/v0.1.0"
+curl -fsSLO "$url/$file.tar.gz" &&
+  curl -fsSL "$url/SHA256SUMS" | grep "$file" | shasum -a 256 -c &&
+  tar -xzf "$file.tar.gz" &&
+  sudo mkdir -p /usr/local/bin &&
+  sudo mv "$file/allowctl" /usr/local/bin/
+```
+
 **Download by hand:** get the archive for your computer from [GitHub Releases](https://github.com/Magithar/allowctl/releases), check it against `SHA256SUMS`, and put the `allowctl` program from it in a folder on your `PATH`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
 
 <details>
 <summary>macOS says Apple cannot verify the downloaded file</summary>
 
-On macOS, the binaries are not yet signed with an Apple Developer ID. An archive downloaded in a browser is quarantined, and Gatekeeper refuses to run the binary, saying Apple cannot verify it. Downloads with `curl` or `gh release download` do not set the quarantine flag and are not affected. If you downloaded in a browser, check the archive against `SHA256SUMS` first, then remove the quarantine flag from the extracted binary:
+On macOS, the binaries are not yet signed with an Apple Developer ID. An archive downloaded in a browser is quarantined, and Gatekeeper refuses to run the binary, saying Apple cannot verify it. Installs with npm, `curl`, or `gh release download` do not set the quarantine flag and are not affected. If you downloaded in a browser, check the archive against `SHA256SUMS` first, then remove the quarantine flag from the extracted binary:
 
 ```sh
 xattr -d com.apple.quarantine ./allowctl
@@ -261,7 +271,7 @@ xattr -d com.apple.quarantine ./allowctl
 | Windows, arm64 (experimental) | `aarch64-pc-windows-msvc.zip` |
 | Windows, x64 (experimental) | `x86_64-pc-windows-msvc.zip` |
 
-**From source**, with [Rust](https://rustup.rs) 1.85 or newer:
+**From source**, with [Rust](https://rustup.rs) 1.89 or newer:
 
 ```sh
 cargo install --locked --git https://github.com/Magithar/allowctl allowctl

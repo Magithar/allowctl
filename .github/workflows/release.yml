@@ -1,10 +1,11 @@
 name: Release
 
 # Builds the six platform binaries, the release archives, and the npm
-# tarballs. It runs only when started by hand. The GitHub Release and npm
-# publish jobs are skipped unless `publish` is checked, run only from a
-# version tag, and wait for approval in the `npm-publish` environment. The
-# GitHub Release is created as a draft for a final manual review.
+# tarballs. It runs only when started by hand. The GitHub Release job is
+# skipped unless `publish` is checked, and the npm job unless `npm` is checked
+# too. Both run only from a version tag and wait for approval in the
+# `npm-publish` environment. The GitHub Release is created as a draft for a
+# final manual review.
 #
 # Linux binaries target musl and are statically linked, so they run on any
 # distribution regardless of its glibc version.
@@ -13,7 +14,11 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Create a draft GitHub Release and publish to npm (requires a v* tag and environment approval)
+        description: Create a draft GitHub Release (requires a v* tag and environment approval)
+        type: boolean
+        default: false
+      npm:
+        description: Also publish to npm (requires `publish`, and npm must trust this workflow)
         type: boolean
         default: false
 
@@ -184,7 +189,7 @@ jobs:
   publish:
     name: Publish to npm
     needs: [package, github-release]
-    if: inputs.publish && startsWith(github.ref, 'refs/tags/v')
+    if: inputs.publish && inputs.npm && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -215,7 +220,8 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          for tarball in dist/allowctl-cli-*.tgz; do
+          # Without ./ npm reads dist/name as a GitHub repository.
+          for tarball in ./dist/allowctl-cli-*.tgz; do
             npm publish "$tarball" --provenance --access public
           done
-          npm publish dist/allowctl-[0-9]*.tgz --provenance --access public
+          npm publish ./dist/allowctl-[0-9]*.tgz --provenance --access public

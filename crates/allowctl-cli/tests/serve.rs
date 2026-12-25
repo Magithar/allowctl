@@ -309,27 +309,30 @@ fn a_failed_verification_still_says_the_change_was_made() {
 
 #[test]
 fn simultaneous_restricts_leave_one_clean_undo() {
-    let home = Home::new();
-    let mut arguments = json!({ "profile": "off", "agent": "claude" });
-    let shown = home.call_ok("preview", arguments.clone());
-    arguments["plan_id"] = shown["plan_id"].clone();
-    arguments["what_will_change"] = shown["what_will_change"].clone();
-    let applied = std::thread::scope(|scope| {
-        let calls: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| home.call("restrict", arguments.clone())))
-            .collect();
-        calls
-            .into_iter()
-            .map(|call| call.join().unwrap())
-            .filter(|(_, failed)| !failed)
-            .count()
-    });
-    assert!(applied >= 1);
-    let restore = home.command(&["restore", "--yes"]).output().unwrap();
-    assert!(
-        restore.status.success(),
-        "{}",
-        String::from_utf8_lossy(&restore.stderr)
-    );
-    assert_eq!(home.settings(), OPEN);
+    // Which call wins differs from run to run, so try more than once.
+    for _ in 0..5 {
+        let home = Home::new();
+        let mut arguments = json!({ "profile": "off", "agent": "claude" });
+        let shown = home.call_ok("preview", arguments.clone());
+        arguments["plan_id"] = shown["plan_id"].clone();
+        arguments["what_will_change"] = shown["what_will_change"].clone();
+        let applied = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| home.call("restrict", arguments.clone())))
+                .collect();
+            calls
+                .into_iter()
+                .map(|call| call.join().unwrap())
+                .filter(|(_, failed)| !failed)
+                .count()
+        });
+        assert!(applied >= 1);
+        let restore = home.command(&["restore", "--yes"]).output().unwrap();
+        assert!(
+            restore.status.success(),
+            "{}",
+            String::from_utf8_lossy(&restore.stderr)
+        );
+        assert_eq!(home.settings(), OPEN);
+    }
 }
