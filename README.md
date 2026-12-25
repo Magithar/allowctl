@@ -162,7 +162,7 @@ With both installed, add it once:
 board blocks add access --run "allowctl status --line --card" --title Access
 ```
 
-This needs modBOARD 0.16.0 or newer, which isn't released yet. The card only shows things: it never changes a permission. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
+This needs modBOARD 0.16.0 or newer (`npm install --global modboard`). The card only shows things: it never changes a permission. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
 
 ---
 
