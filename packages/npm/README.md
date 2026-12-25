@@ -1,8 +1,6 @@
 # allowctl npm package
 
-**Not published yet.** Until the allowctl README says otherwise, [install it from GitHub](https://github.com/Magithar/allowctl#install), and do not install a package called `allowctl` from npm: it would not be ours.
-
-Once it is published, this installs the `allowctl` binary with npm. See the [allowctl README](https://github.com/Magithar/allowctl#readme) for what it does and your first run.
+Install the `allowctl` binary with npm. See the [allowctl README](https://github.com/Magithar/allowctl#readme) for what it does and your first run.
 
 ```sh
 npm install --global allowctl
@@ -50,7 +48,7 @@ Add the PowerShell command to `$PROFILE` to make it persistent. For zsh, add `~/
 
 ## Publishing
 
-Releases are published by `.github/workflows/release.yml`: run from a version tag with `publish` checked, it waits for approval, then publishes the platform packages followed by the root package.
+Releases are published by `.github/workflows/release.yml`: run from a version tag with `publish` checked, it waits for approval and drafts the GitHub Release. With `npm` checked too, it waits for a second approval, then publishes the platform packages followed by the root package. That needs npm to trust the workflow, which npm allows only once the packages exist, so the first version is published by hand from the tarballs the workflow built.
 
 To build the tarballs locally, from the repository root (versions come from the workspace `Cargo.toml`):
 
