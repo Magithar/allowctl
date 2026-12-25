@@ -107,7 +107,9 @@ impl Store {
     pub fn lock(&self) -> Result<fs::File> {
         let path = self.root.join("lock");
         fsutil::append_private(&path, b"")?;
+        // Windows does not lock a file opened only for appending.
         let file = fs::OpenOptions::new()
+            .read(true)
             .append(true)
             .open(&path)
             .map_err(|error| Error::io(&path, error))?;
