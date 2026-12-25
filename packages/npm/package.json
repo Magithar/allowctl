@@ -1,6 +1,6 @@
 {
   "name": "allowctl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Access control for AI coding agents",
   "license": "Apache-2.0",
   "repository": {
@@ -34,12 +34,12 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@allowctl/cli-darwin-arm64": "0.1.0",
-    "@allowctl/cli-darwin-x64": "0.1.0",
-    "@allowctl/cli-linux-arm64": "0.1.0",
-    "@allowctl/cli-linux-x64": "0.1.0",
-    "@allowctl/cli-win32-arm64": "0.1.0",
-    "@allowctl/cli-win32-x64": "0.1.0"
+    "@allowctl/cli-darwin-arm64": "0.1.1",
+    "@allowctl/cli-darwin-x64": "0.1.1",
+    "@allowctl/cli-linux-arm64": "0.1.1",
+    "@allowctl/cli-linux-x64": "0.1.1",
+    "@allowctl/cli-win32-arm64": "0.1.1",
+    "@allowctl/cli-win32-x64": "0.1.1"
   },
   "scripts": {
     "test": "node --test test/*.test.js"

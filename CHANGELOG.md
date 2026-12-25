@@ -4,6 +4,12 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
+### Changed
+
+- The npm page says what allowctl does and how to start. The six platform packages have a README that points to `allowctl`.
+
 ## [0.1.0] - 2026-12-25
 
 First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are supported; Gemini CLI is a preview. See the compatibility matrix in the README for tested versions.
@@ -39,5 +45,6 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - State, snapshots, and receipts are owner-only (`0700` directories, `0600` files). Symlinked configuration is never modified.
 - No network access, login, API key, or telemetry.
 
-[Unreleased]: https://github.com/Magithar/allowctl/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Magithar/allowctl/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Magithar/allowctl/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Magithar/allowctl/releases/tag/v0.1.0
