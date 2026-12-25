@@ -21,6 +21,11 @@ pub struct SnapshotFile {
     pub sha256: Option<String>,
     pub mode: Option<u32>,
     pub len: u64,
+    /// The hash the operation was about to write. Saved before the write, so a
+    /// restore recognizes allowctl's own change even when the operation stopped
+    /// before it saved a receipt. `None` in older snapshots.
+    #[serde(default)]
+    pub planned_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +101,25 @@ impl Store {
         Ok(Self { root })
     }
 
+    /// Wait until no other allowctl process is changing configuration, then keep
+    /// others out until the returned file is dropped. The system releases the
+    /// lock if the process dies.
+    pub fn lock(&self) -> Result<fs::File> {
+        let path = self.root.join("lock");
+        fsutil::append_private(&path, b"")?;
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .map_err(|error| Error::io(&path, error))?;
+        match file.lock() {
+            Ok(()) => Ok(file),
+            // Some network file systems have no locks. Conflict detection still
+            // applies there.
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(file),
+            Err(error) => Err(Error::io(&path, error)),
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -165,12 +189,13 @@ impl Store {
         Ok(reports)
     }
 
+    /// Store the current content of each file, with the hash about to replace it.
     pub fn create_snapshot(
         &self,
         operation_id: &str,
         profile: Profile,
         agents: &[AgentId],
-        paths: &[PathBuf],
+        planned: &[(PathBuf, String)],
     ) -> Result<Snapshot> {
         let id = new_id("snap");
         let snapshots_dir = self.snapshots_dir();
@@ -182,7 +207,7 @@ impl Store {
 
         let mut files = Vec::new();
         let mut warnings = Vec::new();
-        for (index, path) in paths.iter().enumerate() {
+        for (index, (path, planned_hash)) in planned.iter().enumerate() {
             if fsutil::is_symlink(path) {
                 return Err(Error::unsafe_path(
                     path,
@@ -206,6 +231,7 @@ impl Store {
                 sha256,
                 mode,
                 len,
+                planned_hash: Some(planned_hash.clone()),
             });
         }
 
@@ -300,6 +326,15 @@ impl Store {
     /// by an operation that wrote nothing has nothing to undo and is skipped.
     pub fn latest_unrestored_snapshot(&self) -> Result<Option<Snapshot>> {
         Ok(self.unrestored_snapshots()?.into_iter().next())
+    }
+
+    /// Every snapshot that can be read, oldest first.
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        Ok(self
+            .snapshot_ids()?
+            .iter()
+            .filter_map(|id| self.load_snapshot(id).ok())
+            .collect())
     }
 
     /// Every snapshot that a chain of plain `restore`s would use, newest first.

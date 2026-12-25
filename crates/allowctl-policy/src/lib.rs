@@ -212,6 +212,7 @@ pub fn apply(
     store: &Store,
     prepared: &PreparedPlan,
 ) -> Result<ApplyOutcome> {
+    let _lock = store.lock()?;
     let edit = &prepared.edit;
     let operation_id = prepared.operation_id.clone();
 
@@ -263,7 +264,15 @@ pub fn apply(
         .iter()
         .map(|action| action.path.clone())
         .collect();
-    let snapshot = store.create_snapshot(&operation_id, edit.profile, &edit.agents, &paths)?;
+    let planned: Vec<(PathBuf, String)> = edit
+        .actions
+        .iter()
+        .map(|action| {
+            let hash = fsutil::sha256_hex(action.after.as_bytes());
+            (action.path.clone(), hash)
+        })
+        .collect();
+    let snapshot = store.create_snapshot(&operation_id, edit.profile, &edit.agents, &planned)?;
 
     for action in &edit.actions {
         let current = fsutil::read_optional_string(&action.path)?;
@@ -426,6 +435,7 @@ pub fn verify(
     store: &Store,
     agent: Option<AgentId>,
 ) -> Result<VerifyReport> {
+    let _lock = store.lock()?;
     let receipt = store.latest_receipt()?.ok_or_else(|| {
         Error::not_found(
             "no applied operation was recorded; run allowctl off or allowctl readonly first",
@@ -504,6 +514,7 @@ pub fn restore(
     snapshot_id: Option<&str>,
     force: bool,
 ) -> Result<RestoreOutcome> {
+    let _lock = store.lock()?;
     let snapshot = match snapshot_id {
         Some(id) => store.load_snapshot(id)?,
         None => store
@@ -674,31 +685,44 @@ pub fn restore(
 /// wrote since: by the operation that took the snapshot, and by later operations
 /// that started from one of those states. An operation that started from
 /// anything else picked up someone else's edit, so its result is left out and
-/// restoring over it stays a conflict.
+/// restoring over it stays a conflict. An operation that stopped before it saved
+/// a receipt is known by what its own snapshot says it was about to write.
 fn states_written_since(
     store: &Store,
     snapshot: &Snapshot,
 ) -> Result<BTreeMap<PathBuf, BTreeSet<String>>> {
-    let mut states: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
-    let mut receipts = store.receipts()?;
-    receipts.retain(|receipt| receipt.snapshot_id >= snapshot.id);
-    receipts.sort_by(|a, b| a.snapshot_id.cmp(&b.snapshot_id));
-    for receipt in receipts {
-        let own = receipt.snapshot_id == snapshot.id;
+    let mut writes: Vec<(String, PathBuf, Option<String>, String)> = Vec::new();
+    for receipt in store.receipts()? {
         for file in receipt.files {
-            let Some(original) = snapshot.files.iter().find(|item| item.path == file.path) else {
-                continue;
-            };
-            let known = states.entry(file.path).or_default();
-            let continues = own
-                || file.before_hash == original.sha256
-                || file
-                    .before_hash
-                    .as_ref()
-                    .is_some_and(|before| known.contains(before));
-            if continues {
-                known.insert(file.after_hash);
+            writes.push((
+                receipt.snapshot_id.clone(),
+                file.path,
+                file.before_hash,
+                file.after_hash,
+            ));
+        }
+    }
+    for later in store.snapshots()? {
+        for file in later.files {
+            if let Some(planned) = file.planned_hash {
+                writes.push((later.id.clone(), file.path, file.sha256, planned));
             }
+        }
+    }
+    writes.retain(|(id, ..)| *id >= snapshot.id);
+    writes.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut states: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for (id, path, before, after) in writes {
+        let Some(original) = snapshot.files.iter().find(|item| item.path == path) else {
+            continue;
+        };
+        let known = states.entry(path).or_default();
+        let continues = id == snapshot.id
+            || before == original.sha256
+            || before.as_ref().is_some_and(|before| known.contains(before));
+        if continues {
+            known.insert(after);
         }
     }
     Ok(states)

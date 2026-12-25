@@ -283,3 +283,96 @@ fn apply_refuses_two_edits_to_one_file_under_different_paths() {
     assert_eq!(read(&fixture.codex()), codex_before);
     assert!(fixture.store.latest_receipt().unwrap().is_none());
 }
+
+fn apply_profile(fixture: &Fixture, profile: Profile) {
+    let report = allowctl_policy::scan(&fixture.ctx, None).unwrap();
+    let prepared =
+        allowctl_policy::build_plan(&fixture.ctx, &report, profile, &Selection::All).unwrap();
+    allowctl_policy::apply(&fixture.ctx, &fixture.store, &prepared).unwrap();
+}
+
+/// What is on disk when allowctl stops after writing and before its receipt.
+fn forget_receipts(fixture: &Fixture) {
+    fs::remove_dir_all(fixture.store.applied_dir()).unwrap();
+}
+
+#[test]
+fn undo_works_after_an_operation_that_stopped_before_its_receipt() {
+    let fixture = Fixture::new();
+    let claude_before = read(&fixture.claude());
+    let codex_before = read(&fixture.codex());
+    apply_profile(&fixture, Profile::ReadOnly);
+    forget_receipts(&fixture);
+
+    allowctl_policy::restore(&fixture.ctx, &fixture.store, None, false).unwrap();
+    assert_eq!(read(&fixture.claude()), claude_before);
+    assert_eq!(read(&fixture.codex()), codex_before);
+}
+
+#[test]
+fn the_first_snapshot_restores_past_later_operations_without_receipts() {
+    let fixture = Fixture::new();
+    let claude_before = read(&fixture.claude());
+    apply_profile(&fixture, Profile::ReadOnly);
+    let first = fixture.store.latest_snapshot().unwrap().unwrap().id;
+    apply_profile(&fixture, Profile::Off);
+    assert_ne!(first, fixture.store.latest_snapshot().unwrap().unwrap().id);
+    forget_receipts(&fixture);
+
+    allowctl_policy::restore(&fixture.ctx, &fixture.store, Some(&first), false).unwrap();
+    assert_eq!(read(&fixture.claude()), claude_before);
+}
+
+#[test]
+fn an_edit_after_a_stopped_operation_is_still_a_conflict() {
+    let fixture = Fixture::new();
+    apply_profile(&fixture, Profile::ReadOnly);
+    forget_receipts(&fixture);
+    fs::write(fixture.claude(), r#"{"model":"mine"}"#).unwrap();
+    let edited = read(&fixture.claude());
+
+    let error = allowctl_policy::restore(&fixture.ctx, &fixture.store, None, false).unwrap_err();
+    assert!(matches!(error, Error::Conflict { .. }), "{error}");
+    assert_eq!(read(&fixture.claude()), edited);
+}
+
+#[test]
+fn a_change_waits_for_another_one_to_finish() {
+    let fixture = Fixture::new();
+    let before = read(&fixture.claude());
+    let report = allowctl_policy::scan(&fixture.ctx, None).unwrap();
+    let prepared =
+        allowctl_policy::build_plan(&fixture.ctx, &report, Profile::Off, &Selection::All).unwrap();
+    let held = fixture.store.lock().unwrap();
+    std::thread::scope(|scope| {
+        let change = scope
+            .spawn(|| allowctl_policy::apply(&fixture.ctx, &fixture.store, &prepared).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!change.is_finished());
+        assert_eq!(read(&fixture.claude()), before);
+        drop(held);
+        change.join().unwrap();
+    });
+    assert_ne!(read(&fixture.claude()), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_is_reading_is_still_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = Fixture::new();
+    // FILE_SHARE_READ only: Windows refuses to replace the file while it is open.
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(fixture.claude())
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(reader);
+        });
+        apply_profile(&fixture, Profile::Off);
+    });
+}
