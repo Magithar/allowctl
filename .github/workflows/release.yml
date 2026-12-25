@@ -35,8 +35,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest, exe: allowctl, native: true }
-          - { target: x86_64-apple-darwin, os: macos-latest, exe: allowctl, native: false }
+          # GitHub is often out of Apple silicon Macs. An Intel one builds both.
+          - { target: aarch64-apple-darwin, os: macos-26-intel, exe: allowctl, native: false }
+          - { target: x86_64-apple-darwin, os: macos-26-intel, exe: allowctl, native: true }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, exe: allowctl, native: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, exe: allowctl, native: true }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, exe: allowctl.exe, native: true }
