@@ -1,0 +1,36 @@
+name: Rerun unstarted jobs
+
+# When GitHub has no free runner, most often a Mac, it cancels the job after 15
+# minutes and marks the run as failed, though no test ran. This reruns such a
+# run once. A run with a job that really failed is left alone.
+#
+# It reads no code from the run it follows, so a pull request can't change what
+# it does with its token.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun once
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # restart the run
+    steps:
+      - name: Rerun if the only problem is jobs that never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/1/jobs?per_page=100" --jq '.jobs[]')
+          failed=$(jq -s 'map(select(.conclusion == "failure" or .conclusion == "timed_out")) | length' <<< "$jobs")
+          unstarted=$(jq -s 'map(select(.conclusion == "cancelled" and (.steps | length) == 0)) | length' <<< "$jobs")
+          echo "failed: $failed, never started: $unstarted"
+          if [ "$failed" -eq 0 ] && [ "$unstarted" -gt 0 ]; then
+            gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
+          fi
