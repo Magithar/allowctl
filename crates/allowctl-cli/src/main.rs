@@ -154,7 +154,7 @@ enum Command {
         #[arg(long, value_parser = parse_agent, help = "Verify one targeted agent")]
         agent: Option<AgentId>,
     },
-    #[command(about = "Undo the last change", visible_alias = "undo")]
+    #[command(name = "undo", about = "Undo the last change", alias = "restore")]
     Restore {
         #[arg(
             long,
@@ -318,8 +318,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else if cli.details {
                 print_scan_human(&report);
             } else {
-                plain::print_scan(&report);
-                if report.installed_agents().next().is_some() {
+                let locked = locked(&ctx, &report);
+                plain::print_scan(&report, &locked);
+                // Nothing to suggest to agents that are all restricted.
+                if locked.len() < report.installed_agents().count() {
                     println!();
                     print_next(&report);
                 }
@@ -567,10 +569,11 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
         output::print_json(&report)?;
         return Ok(ExitCode::SUCCESS);
     }
+    let locked = locked(ctx, &report);
     if view.details {
         print_scan_human(&report);
     } else {
-        plain::print_scan(&report);
+        plain::print_first(&report, &locked);
     }
     if report.installed_agents().next().is_none() {
         return Ok(ExitCode::SUCCESS);
@@ -584,6 +587,12 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
             )),
             other => other?,
         };
+    if locked.len() == report.installed_agents().count() {
+        if store.latest_unrestored_snapshot()?.is_some() {
+            say!("To undo: allowctl undo");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if allowctl_policy::drops_denials(ctx, &prepared) {
         // Offering read-only here would loosen what `off` put in place.
         say!("Your agents are already restricted. To undo that: allowctl undo");
@@ -596,19 +605,26 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
         }
         return Ok(ExitCode::SUCCESS);
     }
+    // Nobody needs to be sold a fix for a problem they don't have.
+    if plain::in_good_shape(&report) {
+        say!("You're in good shape. To lock your agents down anyway: allowctl readonly");
+        return Ok(ExitCode::SUCCESS);
+    }
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         print_next(&report);
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(card::WorthAsking { names, ids, except }) = worth_asking(&report) {
+    if let Some(card::WorthAsking { ids, except }) = worth_asking(&report) {
         if ids.is_empty() {
-            if let Some(except) = except {
-                say!("{}\n", output::safe(&except));
+            // Where its mode allows anything, one command is not the point.
+            let free = !plain::skips_prompts(&report).is_empty();
+            if let Some((names, why)) = except.filter(|_| !free) {
+                say!("{}\n", output::safe(&cannot_ask(&names, why)));
             }
             say!("Want them to look but not touch? allowctl can make them read-only until you undo it.\n");
             return apply_prepared(ctx, store, &prepared, false, false, view);
         }
-        return match choose(&names, except.as_deref())? {
+        return match choose(&report)? {
             Choice::Nothing => {
                 println!("Nothing was changed.");
                 Ok(ExitCode::SUCCESS)
@@ -633,6 +649,29 @@ fn worth_asking(report: &ScanReport) -> Option<card::WorthAsking> {
         .map(card::worth_asking)
 }
 
+fn cannot_ask(names: &str, why: &str) -> String {
+    format!("Claude Code can't be told to ask about {names}: {why}.")
+}
+
+/// The agents that are restricted already, by allowctl or by hand.
+fn locked(ctx: &DiscoveryContext, report: &ScanReport) -> Vec<(AgentId, Profile)> {
+    let holds = |agent: AgentId, profile: Profile| {
+        let mut alone = report.clone();
+        alone.agents.retain(|scan| scan.agent == agent);
+        allowctl_policy::build_plan(ctx, &alone, profile, &Selection::All)
+            .is_ok_and(|plan| plan.edit.already_compliant && plan.edit.actions.is_empty())
+    };
+    report
+        .installed_agents()
+        .filter_map(|scan| {
+            [Profile::Off, Profile::ReadOnly]
+                .into_iter()
+                .find(|profile| holds(scan.agent, *profile))
+                .map(|profile| (scan.agent, profile))
+        })
+        .collect()
+}
+
 /// What to run next. Asking first comes before read-only: the agent stays useful.
 fn print_next(report: &ScanReport) {
     if worth_asking(report).is_some_and(|offer| !offer.ids.is_empty()) {
@@ -647,18 +686,23 @@ enum Choice {
     Nothing,
 }
 
-fn choose(names: &[String], except: Option<&str>) -> Result<Choice> {
-    say!("What do you want to do?\n");
+fn choose(report: &ScanReport) -> Result<Choice> {
+    // Asking first is about Claude Code's commands. Where there is more, say so.
+    let about = report
+        .installed_agents()
+        .any(|scan| scan.agent == AgentId::ClaudeCode && !plain::only_commands(scan));
     say!(
-        "  1. Ask me first. Claude Code asks before each risky command: {}. The rest stays as it is.",
-        output::safe(&plain::list(names))
+        "  1. Ask me first{}{}",
+        if about { " about commands" } else { "" },
+        if report.installed_agents().count() == 1 {
+            ""
+        } else {
+            " (Claude Code only)"
+        }
     );
-    if let Some(except) = except {
-        say!("     {}", output::safe(except));
-    }
-    say!("  2. Read-only. Your agents can look but not touch, until you undo it.\n");
+    say!("  2. Read-only: look, but don't touch\n");
     loop {
-        let line = prompt("Type 1 or 2, or press Enter to change nothing:")?;
+        let line = prompt("Type 1 or 2, or press Enter to leave it as it is:")?;
         match line.trim() {
             "" => return Ok(Choice::Nothing),
             "1" => break,
@@ -718,6 +762,15 @@ fn apply_prepared(
         ..prepared.clone()
     };
 
+    // Said before the change and after it: asking first does not cover these.
+    let except = if prepared.edit.label == Some("ask first") && !json {
+        worth_asking(&allowctl_policy::scan(ctx, None)?)
+            .and_then(|offer| offer.except)
+            .map(|(names, why)| format!("It still won't ask about {names}: {why}."))
+    } else {
+        None
+    };
+
     if json {
         if dry_run {
             output::print_json(&plan_json(prepared, true))?;
@@ -725,6 +778,9 @@ fn apply_prepared(
         }
     } else if plain {
         plain::print_plan(prepared);
+        if let Some(except) = &except {
+            say!("{}", output::safe(except));
+        }
         if dry_run && !prepared.edit.actions.is_empty() {
             if prepared.edit.grant_ids.is_some() {
                 println!("\nDry run only: nothing was changed. To see every edit, add --details");
@@ -773,15 +829,31 @@ fn apply_prepared(
         }
 
         let outcome = allowctl_policy::apply(ctx, store, prepared)?;
+        let verify = maybe_verify(ctx, store, &outcome);
         if !json {
             let agents = outcome
                 .snapshot
                 .as_ref()
                 .map_or(&[][..], |snapshot| &snapshot.agents);
-            println!(
-                "Done. {}\nTo undo: allowctl undo\n",
-                plain::when_active(agents)
-            );
+            let when = plain::when_active(agents);
+            // Only a change that was checked gets to say what it did.
+            if plain && matches!(&verify, Ok(Some(report)) if report.passed()) {
+                match &plain::done(prepared)[..] {
+                    [one] => say!("Done. {}", output::safe(one)),
+                    all => {
+                        say!("Done.");
+                        for line in all {
+                            say!("  {}", output::safe(line));
+                        }
+                    }
+                }
+                if let Some(except) = &except {
+                    say!("{}", output::safe(except));
+                }
+                say!("\n{when} Changed your mind? allowctl undo");
+                return Ok(ExitCode::SUCCESS);
+            }
+            println!("Done. {when}\nTo undo: allowctl undo\n");
             if let Some(snapshot) = outcome.snapshot.as_ref().filter(|_| view.details) {
                 println!("Snapshot: {}", snapshot.id);
                 println!(
@@ -790,7 +862,7 @@ fn apply_prepared(
                 );
             }
         }
-        let verify = maybe_verify(ctx, store, &outcome)?;
+        let verify = verify?;
         if json {
             output::print_json(&apply_json(prepared, &outcome, verify.as_ref()))?;
         } else if let Some(report) = &verify {
@@ -945,8 +1017,11 @@ fn pick(ctx: &DiscoveryContext, ask: bool, view: View) -> Result<Option<(Vec<Str
         .copied()
         .filter(|rule| !can_ask.contains(&rule.id))
         .collect();
-    if let Some(why) = claude.and_then(|scan| card::why_not(scan, &left)) {
-        say!("{} It can ask about the rest.\n", output::safe(&why));
+    if let Some((names, why)) = claude.and_then(|scan| card::why_not(scan, &left)) {
+        say!(
+            "{} It can ask about the rest.\n",
+            output::safe(&cannot_ask(&names, why))
+        );
     }
     if ask {
         return Ok(Some((can_ask, true)));

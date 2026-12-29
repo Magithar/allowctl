@@ -14,6 +14,10 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ### Changed
 
+- `allowctl` opens with less to read: what your agents can do in plain words, such as `Delete files (rm)`, how many lower-risk things there are, and two choices. `allowctl scan` lists everything.
+- After a change, `allowctl` says what is different now, such as `Claude Code will ask you before git push and curl`, once it has checked that it holds. Before, it said `PASS`, which `verify` still does.
+- `allowctl` says when an agent is read-only already, and offers nothing when no agent may do anything risky.
+- `--help` lists `undo`. `restore` still works.
 - On the card, risky commands that asking can't fix are a problem of their own, `always-allowed-commands`, when others can be fixed.
 - `--help` mentions asking first.
 

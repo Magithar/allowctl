@@ -95,11 +95,14 @@ fn allowctl_alone_explains_access_and_changes_nothing_without_a_terminal() {
         "! Run any command on this computer",
         "! Change files\n",
         "! Use the connected github tools (MCP)",
-        "Asks you first:\n    - Run certain commands: rm",
         "allowctl readonly",
     ] {
         assert!(text.contains(expected), "missing {expected:?} in {text}");
     }
+    // What it asks about is no problem, so only `scan` lists it.
+    assert!(!text.contains("asks you first"), "{text}");
+    let scan = home.ok(&["scan"]);
+    assert!(scan.contains("It asks you first:\n\n  - Run rm"), "{scan}");
     // Narrower rules are covered by the broad ones.
     assert!(!text.contains("npm") && !text.contains("src/**"), "{text}");
     assert_eq!(home.settings(), OPEN);
@@ -109,7 +112,10 @@ fn allowctl_alone_explains_access_and_changes_nothing_without_a_terminal() {
 fn a_connected_mcp_server_is_not_called_pre_approved() {
     let home = Home::new().with_codex("[mcp_servers.docs]\ncommand = \"x\"\n");
     let text = home.ok(&["scan", "--agent", "codex"]);
-    assert!(text.contains("Nothing is pre-approved"), "{text}");
+    assert!(
+        text.contains("OpenAI Codex: nothing is pre-approved"),
+        "{text}"
+    );
     assert!(text.contains("Connected tools (MCP): docs"), "{text}");
 }
 
@@ -495,17 +501,14 @@ fn awkward_rules_still_read_like_sentences() {
     let home = Home::new();
     let rules = r#"{"permissions":{"allow":["Bash(2>&1 ls)","Bash(git status)","Bash(ls:*)","Bash(nohup:*)","Read(//tmp/**)","Read(/tmp)","Edit(src/**)"]}}"#;
     fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
-    let text = home.ok(&[]);
+    let text = home.ok(&["scan"]);
     // Only the risky commands carry the mark.
     assert!(
-        text.contains("! Run nohup: keeps running after the chat ends")
-            && text.contains("! Run certain other commands"),
+        text.contains("! Run a command allowctl can't name, nohup\n")
+            || text.contains("! Run nohup, a command allowctl can't name\n"),
         "{text}"
     );
-    assert!(
-        text.contains("- Run certain commands: git status, ls"),
-        "{text}"
-    );
+    assert!(text.contains("- Run git status, ls\n"), "{text}");
     assert_eq!(text.matches("Read files in /tmp\n").count(), 1, "{text}");
     assert!(text.contains("Change files in src\n"), "{text}");
 }
@@ -518,7 +521,8 @@ fn unreadable_settings_are_never_described_as_safe() {
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("! allowctl can't read"), "{text}");
-    assert!(!text.contains("Nothing is pre-approved"), "{text}");
+    assert!(!text.contains("pre-approved"), "{text}");
+    assert!(!text.contains("good shape"), "{text}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("nothing was changed"));
 }
 
@@ -548,12 +552,51 @@ fn readonly_needs_no_flags_and_restore_undoes_it() {
 
     let done = home.ok(&["readonly", "--yes"]);
     assert!(
-        done.contains("PASS") && done.contains("Start a new chat"),
+        done.contains("Claude Code is read-only") && done.contains("Start a new chat"),
         "{done}"
     );
-    assert!(home.ok(&[]).contains("nothing to change"));
+    // The lock shows, and nothing is offered on top of it.
+    let locked = home.ok(&[]);
+    assert!(
+        locked.contains("Claude Code is read-only: it can look, but not touch.")
+            && locked.contains("OpenAI Codex is read-only")
+            && locked.contains("To undo: allowctl undo")
+            && !locked.contains("allowctl readonly"),
+        "{locked}"
+    );
     home.ok(&["restore", "--yes"]);
     assert_eq!(home.settings(), OPEN);
+}
+
+/// Somebody with nothing to fix is not asked to fix it.
+#[test]
+fn a_safe_setup_is_left_alone() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    for safe in ["{}", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#] {
+        fs::write(&settings, safe).unwrap();
+        let text = home.ok(&[]);
+        assert!(text.contains("You're in good shape"), "{safe}: {text}");
+    }
+    for risky in [
+        r#"{"permissions":{"allow":["Bash(rm:*)","Bash(ls:*)"]}}"#,
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+        r#"{"permissions":{"defaultMode":"somethingNew"}}"#,
+    ] {
+        fs::write(&settings, risky).unwrap();
+        let text = home.ok(&[]);
+        assert!(!text.contains("good shape"), "{risky}: {text}");
+    }
+    fs::write(
+        &settings,
+        r#"{"permissions":{"allow":["Bash(rm:*)","Bash(git push:*)","Bash(git status)","Bash(ls:*)"]}}"#,
+    )
+    .unwrap();
+    let text = home.ok(&[]);
+    assert!(
+        text.contains("  ! Delete files (rm)\n  ! Publish your code (git push)\n    and 2 lower-risk things\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -562,7 +605,7 @@ fn allowctl_alone_never_offers_to_loosen_off() {
     fs::create_dir_all(home.root.join(".gemini")).unwrap();
     home.ok(&["off", "--yes"]);
     let text = home.ok(&[]);
-    assert!(text.contains("already restricted"), "{text}");
+    assert!(text.contains("Claude Code is locked down"), "{text}");
     assert!(!text.contains("allowctl readonly"), "{text}");
 }
 
@@ -654,6 +697,7 @@ fn servers_in_a_custom_claude_folder_are_found() {
         .env("HOME", &home.root)
         .env("USERPROFILE", &home.root)
         .env("CLAUDE_CONFIG_DIR", &custom)
+        .arg("scan")
         .current_dir(home.root.join("project"))
         .output()
         .unwrap();

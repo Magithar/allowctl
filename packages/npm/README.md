@@ -7,12 +7,12 @@ Works with Claude Code, OpenAI Codex, and OpenCode, with Gemini CLI as a preview
 Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you what they can do, riskiest first. It can make Claude Code ask you again before the risky commands, or switch your agents to look-but-don't-touch. You can undo it anytime.
 
 ```text
-Claude Code
-  Can do this without asking you:
-    ! Run rm: deletes files
-    ! Run curl: can send and download files
-    ! Use the connected github tools (MCP)
-    - Run certain commands: npm run test, ls
+Claude Code can do this without asking you:
+
+  ! Delete files (rm)
+  ! Publish your code (git push)
+  ! Send and download files (curl)
+    and 2 lower-risk things
 ```
 
 ## Install

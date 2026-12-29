@@ -566,24 +566,25 @@ fn pushes(rule: &PermissionRule) -> bool {
 
 /// What `allowctl` can offer to have Claude Code ask about.
 pub(crate) struct WorthAsking {
-    pub names: Vec<String>,
     pub ids: Vec<String>,
-    /// Why some risky commands are not among them, in a sentence.
-    pub except: Option<String>,
+    /// The risky commands that are not among them, and why.
+    pub except: Option<(String, &'static str)>,
 }
 
 pub(crate) fn worth_asking(scan: &AgentScan) -> WorthAsking {
     let (mut rules, left) = askable(scan);
     rules.sort_by_key(|rule| std::cmp::Reverse(rule.risk.level.rank()));
     WorthAsking {
-        names: briefly(&rules),
         ids: rules.iter().map(|rule| rule.id.clone()).collect(),
         except: why_not(scan, &left),
     }
 }
 
-/// Why Claude Code can't be told to ask about these, for a person.
-pub(crate) fn why_not(scan: &AgentScan, rules: &[&PermissionRule]) -> Option<String> {
+/// These rules' names, and why Claude Code can't be told to ask about them.
+pub(crate) fn why_not(
+    scan: &AgentScan,
+    rules: &[&PermissionRule],
+) -> Option<(String, &'static str)> {
     if rules.is_empty() {
         return None;
     }
@@ -595,9 +596,7 @@ pub(crate) fn why_not(scan: &AgentScan, rules: &[&PermissionRule]) -> Option<Str
     } else {
         "something else in its settings still allows that"
     };
-    Some(format!(
-        "Claude Code can't be told to ask about {names}: {why}."
-    ))
+    Some((names, why))
 }
 
 fn by_accept_edits(scan: &AgentScan, rules: &[&PermissionRule]) -> bool {
