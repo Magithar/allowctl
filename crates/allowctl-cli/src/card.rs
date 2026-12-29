@@ -320,7 +320,8 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
             many => format!("{many} risky commands"),
         };
         let (ask, left) = askable(scan);
-        if !ask.is_empty() && !left.is_empty() {
+        let by_mode = !left.is_empty() && by_accept_edits(scan, &left);
+        if by_mode || (!ask.is_empty() && !left.is_empty()) {
             // Two problems, so that fixing the first doesn't read as fixing both.
             let named = |rules: &[&PermissionRule]| {
                 let mut found: Vec<String> = Vec::new();
@@ -333,14 +334,15 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
                 found
             };
             let (ask, still) = (named(&ask), named(&left));
-            add(
-                "risky-commands",
-                Level::Review,
-                &format!("can run {} without asking", count(&ask)),
-                names(&ask),
-                rule_fix(scan),
-            );
-            let by_mode = by_accept_edits(scan, &left);
+            if !ask.is_empty() {
+                add(
+                    "risky-commands",
+                    Level::Review,
+                    &format!("can run {} without asking", count(&ask)),
+                    names(&ask),
+                    rule_fix(scan),
+                );
+            }
             add(
                 "always-allowed-commands",
                 Level::Review,

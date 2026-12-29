@@ -717,11 +717,11 @@ fn one_command_that_cannot_ask_does_not_hide_the_others() {
         claude["permissions"]["allow"],
         serde_json::json!(["Bash(rm:*)"])
     );
-    assert!(card_problem(&fixture, "always-allowed-commands").is_none());
-    let rest = card_problem(&fixture, "risky-commands").expect("rm");
-    assert!(
-        rest["detail"] == "rm" && ask_ids(&rest).is_empty(),
-        "{rest}"
+    // What is left keeps its advice: taking the rule away would not help.
+    assert!(card_problem(&fixture, "risky-commands").is_none());
+    assert_eq!(
+        card_problem(&fixture, "always-allowed-commands"),
+        Some(left)
     );
 }
 
