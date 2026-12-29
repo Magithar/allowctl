@@ -173,6 +173,12 @@ fn grant_id(scan: &Value, raw: &str) -> String {
         .to_string()
 }
 
+/// Whether allowctl says a check passed: `verify` with a word, a change by
+/// saying what it did, which it only does after checking.
+fn says_passed(text: &str) -> bool {
+    text.contains("PASS") || text.contains("Changed your mind? allowctl undo")
+}
+
 #[test]
 fn scan_discovers_agents_without_mutating_or_leaking_secrets() {
     let fixture = Fixture::new();
@@ -242,7 +248,7 @@ fn off_applies_snapshot_verify_and_restore_round_trip() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The enabled plugin can act outside the permission arrays.
     assert!(stdout.contains("INCOMPLETE"));
-    assert!(!stdout.contains("PASS"));
+    assert!(!says_passed(&stdout));
 
     let claude: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -442,7 +448,7 @@ fn commands_are_named_as_exactly_as_their_rules() {
     );
     let text = stdout(&fixture.run_ok(&["scan"]));
     assert!(
-        text.contains("npm run test") && text.contains("git (2 commands)") && text.contains("ls"),
+        text.contains("Run npm run test, git status, git diff, ls"),
         "{text}"
     );
 }
@@ -467,7 +473,7 @@ fn revoke_one_grant_does_not_enforce_the_off_profile() {
     let id = grant_id(&scan, "Bash(ls:*)");
 
     let output = fixture.run_ok(&["revoke", "--grant", &id, "--yes"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&output.stdout)));
 
     let claude: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -679,6 +685,66 @@ fn the_card_offers_ask_first_only_where_claude_then_asks() {
     assert!(card_problem(&fixture, "any-command").is_none());
 }
 
+/// `acceptEdits` runs `rm` whatever the rules say. That must not hide the
+/// commands Claude Code can still be told to ask about.
+#[test]
+fn one_command_that_cannot_ask_does_not_hide_the_others() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"defaultMode":"acceptEdits","allow":["Bash(rm:*)","Bash(curl:*)","Bash(git push:*)"]}}"#,
+    );
+    let ask = card_problem(&fixture, "risky-commands").expect("risky commands");
+    assert_eq!(ask["detail"], "curl and git", "{ask}");
+    let ids = ask_ids(&ask);
+    assert_eq!(ids.len(), 2);
+    // The other is a problem of its own, so fixing the first doesn't hide it.
+    let left = card_problem(&fixture, "always-allowed-commands").expect("rm");
+    assert_eq!(left["detail"], "rm");
+    assert!(left["text"].as_str().unwrap().contains("accepts edits"));
+    assert!(left["fix"].as_str().unwrap().contains("defaultMode"));
+    assert!(left["ask"].is_null(), "{left}");
+
+    // The command takes what the card offers, and says what it did not cover.
+    let done = stdout(&fixture.run_ok(&ask_args(&ids, &["--yes"])));
+    assert!(
+        done.contains("Done. Claude Code will ask you before curl and git push.")
+            && done.contains("It still won't ask about rm"),
+        "{done}"
+    );
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(
+        claude["permissions"]["allow"],
+        serde_json::json!(["Bash(rm:*)"])
+    );
+    // What is left keeps its advice: taking the rule away would not help.
+    assert!(card_problem(&fixture, "risky-commands").is_none());
+    assert_eq!(
+        card_problem(&fixture, "always-allowed-commands"),
+        Some(left)
+    );
+}
+
+/// Asking about part of "any command" would not fix it.
+#[test]
+fn any_command_offers_ask_first_only_for_all_of_it() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"defaultMode":"acceptEdits","allow":["Bash","Bash(rm:*)"]}}"#,
+    );
+    let any = card_problem(&fixture, "any-command").expect("any command");
+    assert!(ask_ids(&any).is_empty(), "{any}");
+}
+
+#[test]
+fn verify_before_any_change_says_there_is_nothing_to_check() {
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    let output = fixture.run(&["verify"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("nothing to check yet"));
+}
+
 /// The ids of Claude Code's allow rules, in the order of the settings files.
 fn claude_allow_ids(fixture: &Fixture, display: &str) -> Vec<String> {
     let scan = fixture.json(&["scan", "--agent", "claude", "--json"]);
@@ -701,7 +767,7 @@ fn ask_refused(fixture: &Fixture, ids: &[String], why: &str) {
         error.contains(why) && error.contains("nothing was changed"),
         "expected {why:?} in {error}"
     );
-    assert!(!stdout(&output).contains("PASS"));
+    assert!(!says_passed(&stdout(&output)));
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), before);
     assert!(fixture.snapshots().is_empty());
 }
@@ -783,8 +849,8 @@ fn verify_still_checks_readonly_after_a_revoke() {
     fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
     let web = claude_allow_ids(&fixture, "WebFetch(domain:x.com)");
     let revoked = fixture.run_ok(&["revoke", "--grant", &web[0], "--yes"]);
-    // Only the grant was checked, and it says so.
-    assert!(stdout(&revoked).contains("Nothing else was checked"));
+    // It speaks of the grant only, not of the lock.
+    assert!(stdout(&revoked).contains("Done. Claude Code "));
 
     let verify = fixture.run_ok(&["verify", "--json"]);
     let verify: Value = serde_json::from_slice(&verify.stdout).unwrap();
@@ -807,7 +873,7 @@ fn verify_still_checks_readonly_after_a_revoke() {
     let verify = fixture.run(&["verify"]);
     assert_eq!(verify.status.code(), Some(2));
     let text = stdout(&verify);
-    assert!(text.contains("FAIL") && !text.contains("PASS"), "{text}");
+    assert!(text.contains("FAIL") && !says_passed(&text), "{text}");
 }
 
 #[cfg(unix)]
@@ -821,7 +887,7 @@ fn verify_still_checks_readonly_after_a_tidy() {
     ));
     fixture.run_ok(&["readonly", "--yes"]);
     let tidied = fixture.run_ok(&["tidy", "--yes"]);
-    assert!(stdout(&tidied).contains("Nothing else was checked"));
+    assert!(stdout(&tidied).contains("no longer trusts the folder that is gone"));
     assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
 
     fixture.write_claude(CLAUDE_BYPASS);
@@ -891,7 +957,7 @@ fn a_damaged_receipt_stops_verify_instead_of_hiding_a_restriction() {
     fs::write(receipt, "{").unwrap();
     let verify = fixture.run(&["verify"]);
     assert_ne!(verify.status.code(), Some(0));
-    assert!(!stdout(&verify).contains("PASS"));
+    assert!(!says_passed(&stdout(&verify)));
 }
 
 #[test]
@@ -1103,7 +1169,7 @@ fn revoke_project_mcp_server_disables_it_without_editing_mcp_json() {
     let scan = fixture.json(&["scan", "--json"]);
     let id = grant_id(&scan, "mcp_server(github)");
     let output = fixture.run_ok(&["revoke", "--grant", &id, "--yes"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&output.stdout)));
 
     let claude: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -1270,7 +1336,7 @@ fn readonly_preserves_reads_and_network_but_blocks_execution_and_writes() {
     fixture.write_codex(&codex_demo(&fixture.project));
 
     let output = fixture.run_ok(&["readonly", "--all", "--yes"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&output.stdout)));
 
     let claude: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -1532,7 +1598,7 @@ fn claude_policy_is_written_to_user_settings_that_load_in_every_project() {
     let user_local_before = fs::read(&user_local).unwrap();
 
     let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&output.stdout)));
 
     let user: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -1554,7 +1620,7 @@ fn claude_policy_is_written_to_user_settings_that_load_in_every_project() {
     fs::create_dir_all(&elsewhere).unwrap();
     let verify = fixture.run_in(&elsewhere, &["verify"]);
     assert_eq!(verify.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&verify.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&verify.stdout)));
 }
 
 #[test]
@@ -1636,7 +1702,7 @@ fn codex_default_permissions_override_is_not_reported_as_read_only() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("FAIL"));
     assert!(stdout.contains("default_permissions"));
-    assert!(!stdout.contains("PASS"));
+    assert!(!says_passed(&stdout));
 }
 
 #[test]
@@ -1747,7 +1813,7 @@ fn codex_other_trusted_projects_that_loosen_settings_block_pass() {
     // Settings that loosen nothing are not worth a warning.
     fs::write(&config, "model = \"x\"\n").unwrap();
     let output = fixture.run(&["readonly", "--agent", "codex", "--yes"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&output.stdout)));
 
     for loose in [
         "sandbox_mode = \"danger-full-access\"\n",
@@ -1774,7 +1840,7 @@ fn codex_other_trusted_projects_that_loosen_settings_block_pass() {
     fs::write(&config, "sandbox_mode = \"danger-full-access\"\n").unwrap();
     let output = fixture.run(&["off", "--agent", "codex", "--yes"]);
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("PASS"),
+        says_passed(&String::from_utf8_lossy(&output.stdout)),
         "{output:?}"
     );
 }
@@ -2008,7 +2074,7 @@ fn verify_only_evaluates_the_agents_an_operation_targeted() {
 
     let output = fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("PASS"), "{stdout}");
+    assert!(says_passed(&stdout), "{stdout}");
     assert!(!stdout.contains("OpenAI Codex"));
     assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
     assert_eq!(
@@ -2111,7 +2177,7 @@ fn codex_live_web_search_is_residual_under_off_but_not_readonly() {
     fixture.write_codex("web_search = \"live\"\napproval_policy = \"never\"\n");
 
     let output = fixture.run_ok(&["readonly", "--agent", "codex", "--yes"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    assert!(says_passed(&String::from_utf8_lossy(&output.stdout)));
 
     let output = fixture.run_ok(&["off", "--agent", "codex", "--yes"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2567,7 +2633,7 @@ fn home_reached_through_a_symlink_is_edited_once() {
     let output = run(&["off", "--agent", "claude", "--yes"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("PASS"), "{stdout}");
+    assert!(says_passed(&stdout), "{stdout}");
 
     let settings: Value =
         serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -2646,7 +2712,7 @@ fn claude_powershell_is_denied_like_bash() {
             r#"{"env":{"CLAUDE_CODE_USE_POWERSHELL_TOOL":"1"},"permissions":{"allow":["PowerShell","PowerShell(rm:*)","Workflow"]}}"#,
         );
         let output = fixture.run_ok(&[profile, "--agent", "claude", "--yes"]);
-        assert!(stdout(&output).contains("PASS"), "{}", stdout(&output));
+        assert!(says_passed(&stdout(&output)), "{}", stdout(&output));
 
         let claude: Value =
             serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
@@ -2671,7 +2737,7 @@ fn claude_allow_rule_for_an_unknown_tool_prevents_a_pass() {
     let verify = fixture.run(&["verify"]);
     assert_eq!(verify.status.code(), Some(2));
     let text = stdout(&verify);
-    assert!(text.contains("INCOMPLETE") && !text.contains("PASS"));
+    assert!(text.contains("INCOMPLETE") && !says_passed(&text));
     assert!(text.contains("FutureShell"));
     // Known harmless tools stay quiet.
     assert!(!text.contains("TaskList"));
@@ -2709,7 +2775,7 @@ fn claude_settings_with_invalid_types_are_refused_and_never_pass() {
     fixture.write_claude(&claude.to_string());
     let verify = fixture.run(&["verify"]);
     assert_eq!(verify.status.code(), Some(2));
-    assert!(!stdout(&verify).contains("PASS"));
+    assert!(!says_passed(&stdout(&verify)));
 }
 
 #[test]
@@ -2833,7 +2899,7 @@ fn undoing_one_change_leaves_a_later_lock_in_place() {
         );
         // allowctl's own later change is not somebody's edit.
         assert!(!undone.contains("edits made since"), "{undone}");
-        assert!(stdout(&fixture.run_ok(&["verify"])).contains("PASS"));
+        assert!(says_passed(&stdout(&fixture.run_ok(&["verify"]))));
         let again = fixture.run(&["undo", "--snapshot", snapshot, "--yes"]);
         assert!(stderr(&again).contains("already undone"));
     }

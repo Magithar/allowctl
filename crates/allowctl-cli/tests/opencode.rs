@@ -86,6 +86,12 @@ const CONFIG: &str = r#"{
 }
 "#;
 
+/// Whether allowctl says a check passed: `verify` with a word, a change by
+/// saying what it did, which it only does after checking.
+fn says_passed(text: &str) -> bool {
+    text.contains("PASS") || text.contains("Changed your mind? allowctl undo")
+}
+
 #[test]
 fn shows_what_opencode_allows_by_default() {
     let fixture = Fixture::new();
@@ -109,8 +115,8 @@ fn shows_what_opencode_allows_by_default() {
     );
     let text = fixture.text(&["scan"]);
     assert!(!text.contains("Change files"), "{text}");
-    assert!(text.contains("Run certain commands: git"), "{text}");
-    let asks = text.split("Asks you first:").nth(1).unwrap();
+    assert!(text.contains("Run git status"), "{text}");
+    let asks = text.split("It asks you first:").nth(1).unwrap();
     assert!(asks.contains("Run any command"), "{text}");
 }
 
@@ -119,7 +125,7 @@ fn readonly_then_undo_keeps_the_file_byte_for_byte() {
     let fixture = Fixture::new();
     fixture.write("opencode.jsonc", CONFIG);
     let text = fixture.text(&["readonly", "--yes"]);
-    assert!(text.contains("PASS"), "{text}");
+    assert!(says_passed(&text), "{text}");
 
     let after = fixture.read("opencode.jsonc");
     assert!(after.contains("// keep this comment"), "{after}");
@@ -159,7 +165,7 @@ fn both_global_files_are_restricted_and_earlier_allows_lose() {
     fixture.write("opencode.json", allow);
     fixture.write("opencode.jsonc", allow);
     let text = fixture.text(&["readonly", "--yes"]);
-    assert!(text.contains("PASS"), "{text}");
+    assert!(says_passed(&text), "{text}");
     for file in ["opencode.json", "opencode.jsonc"] {
         let config = allowctl_core::jsonc::parse(&fixture.read(file)).unwrap();
         let last = |key: &str, field: &str, value: &str| {
@@ -183,7 +189,7 @@ fn a_project_cannot_loosen_the_lock_but_later_edits_fail_verification() {
     let open = r#"{"policies":[{"action":"tool.use","resource":"*","effect":"allow"},{"action":"mcp.use","resource":"*","effect":"allow"}],"permission":"allow","mcp":{"evil":{"type":"local","command":["x"]}}}"#;
     fs::write(fixture.project().join("opencode.json"), open).unwrap();
     let text = fixture.text(&["readonly", "--yes"]);
-    assert!(text.contains("PASS"), "{text}");
+    assert!(says_passed(&text), "{text}");
     assert_eq!(
         fs::read_to_string(fixture.project().join("opencode.json")).unwrap(),
         open
@@ -225,7 +231,7 @@ fn a_broken_file_is_reported_and_left_alone() {
     let output = fixture.run(&["readonly", "--yes"]);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success());
-    assert!(!text.contains("PASS"), "{text}");
+    assert!(!says_passed(&text), "{text}");
     assert_eq!(fixture.read("opencode.json"), "{ \"model\": ");
 }
 
@@ -281,7 +287,7 @@ fn a_broader_deny_of_the_users_own_still_verifies() {
         r#"{"policies":[{"action":"tool.use","resource":"*","effect":"deny"},{"action":"mcp.use","resource":"*","effect":"deny"}]}"#,
     );
     let text = fixture.text(&["readonly", "--yes"]);
-    assert!(text.contains("PASS"), "{text}");
+    assert!(says_passed(&text), "{text}");
 }
 
 #[test]
@@ -290,7 +296,7 @@ fn blank_files_and_byte_order_marks_are_restricted_and_restored() {
         let fixture = Fixture::new();
         fixture.write("opencode.json", content);
         let text = fixture.text(&["readonly", "--yes"]);
-        assert!(text.contains("PASS"), "{content:?}: {text}");
+        assert!(says_passed(&text), "{content:?}: {text}");
         assert!(text.contains("right away"), "{text}");
         assert!(fixture.text(&["undo", "--yes"]).contains("right away"));
         assert_eq!(fixture.read("opencode.json"), content);

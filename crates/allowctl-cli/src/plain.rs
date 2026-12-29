@@ -11,50 +11,106 @@ use crate::output::{safe, unsupported_names};
 
 const MAX_NAMES: usize = 6;
 const MAX_ITEMS: usize = 10;
-/// How many commands a scan gives a line and a reason each.
-const MAX_REASONS: usize = 3;
 
-pub fn print_scan(report: &ScanReport) {
-    let mut any_high = false;
+/// The screen `allowctl` opens with: what matters, and little else. `locked`
+/// names the agents that are restricted already.
+pub fn print_first(report: &ScanReport, locked: &[(AgentId, Profile)]) {
+    print_agents(report, locked, false);
+    if !report.unsupported_agents.is_empty() {
+        say!(
+            "Also found, but not checked: {}.",
+            unsupported_names(report)
+        );
+    }
+    if report.installed_agents().next().is_some() {
+        say!("allowctl can't control everything, such as your logins or chats already open.");
+    }
+}
+
+/// Whether no agent may do anything risky without asking, as far as allowctl
+/// can tell. One setting it can't make sense of is enough to say no.
+pub fn in_good_shape(report: &ScanReport) -> bool {
+    report.installed_agents().all(|scan| {
+        understood(scan)
+            && !abilities(scan, Effect::Allow)
+                .iter()
+                .any(|ability| ability.high)
+    })
+}
+
+/// Whether commands are the only risky thing this agent may do.
+pub fn only_commands(scan: &AgentScan) -> bool {
+    mode_ability(scan).is_none()
+        && scan
+            .grants()
+            .filter(|rule| rule.effect == Effect::Allow && is_high(rule.risk.level))
+            .filter(|rule| !matches!(rule.pool.as_str(), "mcp_server" | "plugin" | "core"))
+            .all(is_shell)
+}
+
+/// What an agent under `profile` can do, in one sentence.
+fn lock(agent: AgentId, profile: Profile) -> String {
+    let name = agent.display_name();
+    match (agent, profile) {
+        (AgentId::Codex, _) => format!(
+            "{name} is read-only: it must ask you before it changes files or uses the internet."
+        ),
+        (_, Profile::ReadOnly) => format!("{name} is read-only: it can look, but not touch."),
+        (_, Profile::Off) => {
+            format!("{name} is locked down: read-only, and no web access.")
+        }
+    }
+}
+
+fn print_agents(report: &ScanReport, locked: &[(AgentId, Profile)], full: bool) {
     for scan in report.installed_agents() {
-        say!("{}", scan.agent.display_name());
+        let name = scan.agent.display_name();
+        let lock = locked
+            .iter()
+            .find(|(agent, _)| *agent == scan.agent)
+            .map(|(agent, profile)| lock(*agent, *profile));
         let allowed = abilities(scan, Effect::Allow);
-        let asked = abilities(scan, Effect::Ask);
         let unreadable: Vec<String> = scan.warnings.iter().filter_map(|w| unreadable(w)).collect();
+        let high = allowed.iter().any(|ability| ability.high);
+        if let Some(lock) = &lock {
+            say!("{lock}");
+        }
+        if allowed.is_empty() && !unreadable.is_empty() {
+            say!("{name}: allowctl can't tell what it may do.");
+        } else if allowed.is_empty() || (!high && !full) {
+            if lock.is_none() {
+                say!(
+                    "{name}: nothing {}is pre-approved in its settings.",
+                    if allowed.is_empty() { "" } else { "risky " }
+                );
+            }
+        } else {
+            match lock {
+                Some(_) => say!("It can still do this without asking you:\n"),
+                None => say!("{name} can do this without asking you:\n"),
+            }
+            let mut minor = 0;
+            for ability in &allowed {
+                if ability.high {
+                    say!("  ! {}", safe(&ability.text));
+                } else if full {
+                    say!("  - {}", safe(&ability.text));
+                } else {
+                    minor += ability.count;
+                }
+            }
+            if minor > 0 {
+                say!(
+                    "    and {minor} lower-risk thing{}",
+                    if minor == 1 { "" } else { "s" }
+                );
+            }
+        }
         for problem in &unreadable {
             say!("  ! allowctl can't read {}", safe(problem));
         }
-        if allowed.is_empty() && !unreadable.is_empty() {
-            say!("  So it can't tell what this agent may do.");
-        } else if allowed.is_empty() {
-            say!("  Nothing is pre-approved in its settings.");
-        } else {
-            say!("  Can do this without asking you:");
-            for (text, high) in &allowed {
-                any_high |= high;
-                say!("    {} {}", if *high { "!" } else { "-" }, safe(text));
-            }
-        }
-        if !asked.is_empty() {
-            say!("  Asks you first:");
-            for (text, _) in &asked {
-                say!("    - {}", safe(text));
-            }
-        }
-        for (label, pool) in [
-            ("Connected tools (MCP)", "mcp_server"),
-            ("Plugins", "plugin"),
-        ] {
-            let names: Vec<String> = scan
-                .grants()
-                .filter(|rule| rule.pool == pool)
-                .map(|rule| inner(&rule.display).unwrap_or(&rule.display))
-                // `name@marketplace`
-                .map(|name| name.split('@').next().unwrap_or(name).to_string())
-                .collect();
-            if !names.is_empty() {
-                say!("  {label}: {}", safe(&list(&names)));
-            }
+        if full {
+            print_rest(scan);
         }
         for warning in scan
             .warnings
@@ -68,6 +124,46 @@ pub fn print_scan(report: &ScanReport) {
     if report.installed_agents().next().is_none() {
         say!("allowctl found no Claude Code, Codex, Gemini CLI, or OpenCode settings, so there is nothing to restrict.\n");
     }
+}
+
+/// What an agent asks about, and what it is connected to.
+fn print_rest(scan: &AgentScan) {
+    let asked = abilities(scan, Effect::Ask);
+    if !asked.is_empty() {
+        say!("\nIt asks you first:\n");
+        for ability in &asked {
+            say!("  - {}", safe(&ability.text));
+        }
+    }
+    let mut first = true;
+    for (label, pool) in [
+        ("Connected tools (MCP)", "mcp_server"),
+        ("Plugins", "plugin"),
+    ] {
+        let names: Vec<String> = scan
+            .grants()
+            .filter(|rule| rule.pool == pool)
+            .map(|rule| inner(&rule.display).unwrap_or(&rule.display))
+            // `name@marketplace`
+            .map(|name| name.split('@').next().unwrap_or(name).to_string())
+            .collect();
+        if !names.is_empty() {
+            if first {
+                say!();
+            }
+            first = false;
+            say!("{label}: {}", safe(&list(&names)));
+        }
+    }
+}
+
+pub fn print_scan(report: &ScanReport, locked: &[(AgentId, Profile)]) {
+    print_agents(report, locked, true);
+    let any_high = report.installed_agents().any(|scan| {
+        abilities(scan, Effect::Allow)
+            .iter()
+            .any(|ability| ability.high)
+    });
     if any_high {
         say!("! can do real damage if something goes wrong.");
     }
@@ -77,14 +173,13 @@ pub fn print_scan(report: &ScanReport) {
             unsupported_names(report)
         );
     }
-    let unknown: usize = report
+    if report
         .installed_agents()
-        .map(|scan| scan.coverage.unknown_access.len())
-        .sum();
-    if unknown > 0 {
+        .any(|scan| !scan.coverage.unknown_access.is_empty())
+    {
         say!(
             "allowctl can't control everything, such as your logins or chats already open. \
-             Full list ({unknown}): allowctl scan --details"
+             See what: allowctl scan --details"
         );
     }
 }
@@ -315,48 +410,91 @@ fn unreadable(warning: &str) -> Option<String> {
     Some(format!("{path} ({why})"))
 }
 
-/// What the agent's settings let it do, riskiest first, and whether it is high risk.
-fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
-    let mut found: Vec<(String, RiskLevel)> = Vec::new();
-    let mut add = |text: String, level: RiskLevel| match found.iter_mut().find(|(t, _)| *t == text)
+/// One thing an agent may do, or a few commands that share a line.
+struct Ability {
+    text: String,
+    high: bool,
+    count: usize,
+}
+
+/// What risky commands do, in the order a person should hear about it. The
+/// reasons are those of `card::command_risk`.
+const DOINGS: [(&str, &str); 15] = [
+    ("runs as administrator", "Run as administrator"),
+    ("deletes files", "Delete files"),
+    ("can also delete files", "Delete files"),
+    ("can publish your code", "Publish your code"),
+    ("can act as you on GitHub", "Act as you on GitHub"),
+    ("can run any other command", "Run any other command"),
+    ("can run any program", "Run any program"),
+    ("can run any code", "Run any code"),
+    ("can send and download files", "Send and download files"),
+    ("can reach other computers", "Reach other computers"),
+    ("can install and run packages", "Install and run packages"),
+    ("can overwrite files", "Overwrite files"),
+    ("can change files", "Rewrite files"),
+    (
+        "changes who can use a file",
+        "Change who can use your files",
+    ),
+    ("stops other programs", "Stop other programs"),
+];
+
+/// What the agent's settings let it do, riskiest first.
+fn abilities(scan: &AgentScan, effect: Effect) -> Vec<Ability> {
+    let mut found: Vec<(String, RiskLevel, usize)> = Vec::new();
+    let mut add = |text: String, level: RiskLevel, count: usize| match found
+        .iter_mut()
+        .find(|(known, ..)| *known == text)
     {
-        Some((_, known)) if known.rank() < level.rank() => *known = level,
+        Some((_, known, _)) if known.rank() < level.rank() => *known = level,
         Some(_) => {}
-        None => found.push((text, level)),
+        None => found.push((text, level, count)),
     };
     if effect == Effect::Allow {
         if let Some((text, level)) = mode_ability(scan) {
-            add(text.to_string(), level);
+            add(text.to_string(), level, 1);
         }
     }
 
-    // The commands a person should look at first get a line each, with the reason.
-    let mut reasons: Vec<(String, &'static str)> = Vec::new();
-    if effect == Effect::Allow {
-        for rule in scan.grants().filter(|rule| {
-            rule.effect == effect && rule.pool != "core" && is_shell(rule) && is_risky(rule)
-        }) {
-            let (name, why) = crate::card::command_risk(rule);
-            if !why.is_empty() && !reasons.iter().any(|(known, _)| *known == name) {
-                reasons.push((name, why));
-            }
+    // Commands are grouped by what they can do. The rest are only named: the
+    // risky ones on one line, the others on another.
+    let mut doing: Vec<Vec<String>> = vec![Vec::new(); DOINGS.len()];
+    let (mut risky, mut minor) = (Vec::new(), Vec::new());
+    for rule in scan
+        .grants()
+        .filter(|rule| rule.effect == effect && rule.pool != "core" && is_shell(rule))
+        .filter(|rule| !matches!(inner(&rule.display), None | Some("" | "*" | "**")))
+    {
+        let (_, why) = crate::card::command_risk(rule);
+        let place = DOINGS
+            .iter()
+            .position(|(reason, _)| *reason == why)
+            // Two reasons can read the same.
+            .and_then(|place| DOINGS.iter().position(|(_, text)| *text == DOINGS[place].1));
+        let group = match place {
+            Some(place) if effect == Effect::Allow && is_risky(rule) => &mut doing[place],
+            _ if is_risky(rule) => &mut risky,
+            _ => &mut minor,
+        };
+        let name = brief(rule);
+        if !group.contains(&name) {
+            group.push(name);
         }
-        reasons.truncate(MAX_REASONS);
     }
-    let commands: Vec<(String, bool)> = named_commands(scan, effect)
-        .into_iter()
-        .filter(|(name, _)| {
-            let program = name.split(' ').next().unwrap_or_default();
-            !reasons.iter().any(|(known, _)| known == program)
-        })
-        .collect();
-    for (name, why) in &reasons {
-        let shown = named_commands(scan, effect)
-            .into_iter()
-            .map(|(shown, _)| shown)
-            .find(|shown| shown.split(' ').next() == Some(name))
-            .unwrap_or_else(|| name.clone());
-        add(format!("Run {shown}: {why}"), RiskLevel::High);
+    for ((_, text), names) in DOINGS.iter().zip(&doing) {
+        if !names.is_empty() {
+            add(
+                format!("{text} ({})", list(names)),
+                RiskLevel::High,
+                names.len(),
+            );
+        }
+    }
+    for (names, level) in [(risky, RiskLevel::High), (minor, RiskLevel::Low)] {
+        if !names.is_empty() {
+            add(format!("Run {}", list(&names)), level, names.len());
+        }
     }
     for rule in scan.grants().filter(|rule| rule.effect == effect) {
         match rule.pool.as_str() {
@@ -371,32 +509,14 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
                 None | Some("" | "*" | "**") => add(
                     "Run any command on this computer".to_string(),
                     rule.risk.level,
+                    1,
                 ),
-                // Named together, below.
+                // Named together, above.
                 Some(_) => {}
             }
         } else {
-            add(describe(rule), rule.risk.level);
+            add(describe(rule), rule.risk.level, 1);
         }
-    }
-    // Risky commands get their own line, so harmless ones are not marked too.
-    for (high, level) in [(true, RiskLevel::High), (false, RiskLevel::Low)] {
-        let mut names: Vec<String> = commands
-            .iter()
-            .filter(|(_, known)| *known == high)
-            .map(|(name, _)| name.clone())
-            .collect();
-        if names.is_empty() {
-            continue;
-        }
-        let unnamed = names.iter().any(|name| name == "…");
-        names.retain(|name| name != "…");
-        let text = match (names.is_empty(), unnamed) {
-            (true, _) => "Run certain other commands".to_string(),
-            (false, false) => format!("Run certain commands: {}", list(&names)),
-            (false, true) => format!("Run certain commands: {}, and others", names.join(", ")),
-        };
-        add(text, level);
     }
     // A narrower line adds nothing next to the broad one.
     for (broad, narrow) in [
@@ -404,16 +524,30 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
         ("Change files", "Change files in "),
         ("Open any website", "Open "),
     ] {
-        if found.iter().any(|(text, _)| text == broad) {
-            found.retain(|(text, _)| {
+        if found.iter().any(|(text, ..)| text == broad) {
+            found.retain(|(text, ..)| {
                 text == broad || !text.starts_with(narrow) || text.starts_with("Run commands")
             });
         }
     }
-    found.sort_by_key(|(_, level)| std::cmp::Reverse(level.rank()));
+    if found
+        .iter()
+        .any(|(text, ..)| text == "Run any command on this computer")
+    {
+        found.retain(|(text, ..)| {
+            !DOINGS
+                .iter()
+                .any(|(_, doing)| text.starts_with(&format!("{doing} (")))
+        });
+    }
+    found.sort_by_key(|(_, level, _)| std::cmp::Reverse(level.rank()));
     found
         .into_iter()
-        .map(|(text, level)| (text, is_high(level)))
+        .map(|(text, level, count)| Ability {
+            text,
+            high: is_high(level),
+            count,
+        })
         .collect()
 }
 
@@ -447,47 +581,26 @@ pub(crate) fn commands(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> 
     commands
 }
 
-/// `commands`, with each one as exact as its rules: `npm run test`, not `npm`,
-/// when that is all the agent may run.
-fn named_commands(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
-    let mut rules: Vec<(&str, String)> = scan
-        .grants()
-        .filter(|rule| rule.effect == effect && rule.pool != "core" && is_shell(rule))
-        .filter_map(|rule| rule.specifier.as_deref())
-        .filter_map(|rule| Some((rule, allowctl_core::redact::command_name(rule)?)))
-        .collect();
-    rules.sort_unstable();
-    rules.dedup();
-    commands(scan, effect)
-        .into_iter()
-        .map(|(name, high)| {
-            let own: Vec<&String> = rules
-                .iter()
-                .map(|(_, command)| command)
-                .filter(|command| command.split(' ').next() == Some(name.as_str()))
-                .collect();
-            let text = match own[..] {
-                // One rule allows the whole program.
-                _ if own.contains(&&name) => name,
-                [only] => only.clone(),
-                [] => name,
-                _ => format!("{name} ({} commands)", own.len()),
-            };
-            (text, high)
-        })
-        .collect()
-}
-
 pub(crate) fn is_high(level: RiskLevel) -> bool {
     matches!(level, RiskLevel::Critical | RiskLevel::High)
 }
 
-/// Modes that approve things on their own are settings, not permission rules.
 /// High risk, and not just one of the project's own scripts.
 pub(crate) fn is_risky(rule: &PermissionRule) -> bool {
     is_high(rule.risk.level) && !crate::card::is_script(rule)
 }
 
+/// Agents whose mode lets them do anything, so that a list of rules is not all
+/// they can do.
+pub fn skips_prompts(report: &ScanReport) -> Vec<&'static str> {
+    report
+        .installed_agents()
+        .filter(|scan| matches!(mode_ability(scan), Some((_, RiskLevel::Critical))))
+        .map(|scan| short_name(scan.agent))
+        .collect()
+}
+
+/// Modes that approve things on their own are settings, not permission rules.
 fn mode_ability(scan: &AgentScan) -> Option<(&'static str, RiskLevel)> {
     let key = match scan.agent {
         AgentId::ClaudeCode => "defaultMode",
@@ -912,6 +1025,60 @@ fn effect(agent: AgentId, profile: Profile) -> &'static str {
     }
 }
 
+/// What a change that worked did, a sentence per agent.
+pub fn done(prepared: &PreparedPlan) -> Vec<String> {
+    let edit = &prepared.edit;
+    if edit.grant_ids.is_none() {
+        return edit
+            .agents
+            .iter()
+            .map(|agent| lock(*agent, edit.profile))
+            .collect();
+    }
+    let mut agents: Vec<AgentId> = prepared.selected.iter().map(|rule| rule.agent).collect();
+    agents.sort();
+    agents.dedup();
+    agents
+        .into_iter()
+        .map(|agent| {
+            let name = agent.display_name();
+            let rules: Vec<&PermissionRule> = prepared
+                .selected
+                .iter()
+                .filter(|rule| rule.agent == agent)
+                .collect();
+            let mut names: Vec<String> = Vec::new();
+            for rule in &rules {
+                let name = brief(rule);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            let commands = rules.iter().all(|rule| is_shell(rule)) && names.len() <= MAX_NAMES;
+            let any = names.iter().any(|name| name.starts_with("any command"));
+            if any && commands {
+                names = vec!["any command".to_string()];
+            }
+            let joined = and(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            match edit.label {
+                Some("tidy") if names.len() == 1 => {
+                    format!("{name} no longer trusts the folder that is gone.")
+                }
+                Some("tidy") => {
+                    format!(
+                        "{name} no longer trusts the {} folders that are gone.",
+                        names.len()
+                    )
+                }
+                Some("ask first") if commands => format!("{name} will ask you before {joined}."),
+                Some("ask first") => format!("{name} will ask you first about: {}.", list(&names)),
+                _ if commands => format!("{name} can no longer run {joined}."),
+                _ => format!("{name} is no longer allowed: {}.", list(&names)),
+            }
+        })
+        .collect()
+}
+
 pub fn print_verify(report: &VerifyReport) {
     if report.passed() && report.grant_ids.is_some() {
         say!("PASS: the permissions allowctl removed are still gone. Nothing else was checked.");
@@ -985,8 +1152,8 @@ fn print_missing(report: &VerifyReport) {
         let name = scan.agent.display_name();
         let can: Vec<String> = abilities(scan, Effect::Allow)
             .into_iter()
-            .filter(|(_, high)| *high)
-            .map(|(text, _)| text)
+            .filter(|ability| ability.high)
+            .map(|ability| ability.text)
             .collect();
         if can.is_empty() {
             say!("  - {name}: some of its blocks are gone, so it may do more than you chose");

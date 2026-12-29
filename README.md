@@ -29,12 +29,12 @@
 Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you what they can do, riskiest first. It can make Claude Code ask you again before the risky commands, or switch your agents to look-but-don't-touch. You can undo it anytime.
 
 ```text
-Claude Code
-  Can do this without asking you:
-    ! Run rm: deletes files
-    ! Run curl: can send and download files
-    ! Use the connected github tools (MCP)
-    - Run certain commands: npm run test, ls
+Claude Code can do this without asking you:
+
+  ! Delete files (rm)
+  ! Publish your code (git push)
+  ! Send and download files (curl)
+    and 2 lower-risk things
 ```
 
 It runs only on your computer and needs no account or token. Ready? [Install it](#install), then try [your first run](#your-first-run).
@@ -66,13 +66,13 @@ allowctl
 **2. Choose what to do about it.** After the list, `allowctl` asks:
 
 ```text
-  1. Ask me first. Claude Code asks before each risky command: rm, curl. The rest stays as it is.
-  2. Read-only. Your agents can look but not touch, until you undo it.
+  1. Ask me first
+  2. Read-only: look, but don't touch
 
-Type 1 or 2, or press Enter to change nothing:
+Type 1 or 2, or press Enter to leave it as it is:
 ```
 
-It then shows exactly what would change. Type `y` to go ahead, or press Enter to leave everything as it is. If Claude Code has no risky commands that it could ask about, `allowctl` offers only read-only.
+"Ask me first" makes Claude Code ask before each risky command; the rest stays as it is. "Read-only" lasts until you undo it. Either way, you see exactly what would change first: type `y` to go ahead, or press Enter to leave everything as it is. If there is a risky command Claude Code can't be told to ask about, `allowctl` says why. If there is none it could ask about, it offers only read-only. If nothing risky is allowed, it says so and leaves you alone.
 
 **3. Start a new chat in your agent.** Chats that are already open keep their old permissions. (OpenCode 2 applies the change right away.)
 
@@ -241,8 +241,8 @@ npx allowctl scan --all
 **Without Node.js, on macOS or Linux:** paste this in a terminal. It downloads allowctl from [GitHub Releases](https://github.com/Magithar/allowctl/releases), checks the file, and asks for your password to put it in `/usr/local/bin`:
 
 ```sh
-file="allowctl-v0.2.0-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
-url="https://github.com/Magithar/allowctl/releases/download/v0.2.0"
+file="allowctl-v0.2.1-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
+url="https://github.com/Magithar/allowctl/releases/download/v0.2.1"
 curl -fsSLO "$url/$file.tar.gz" &&
   curl -fsSL "$url/SHA256SUMS" | grep "$file" | shasum -a 256 -c &&
   tar -xzf "$file.tar.gz" &&
