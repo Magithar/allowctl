@@ -40,7 +40,7 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 | `revoke [--grant <id>]` | Pick permissions to take away from a numbered list, or name them with `--grant` (repeatable), which scripts must do. They are also denied. With `--ask`, Claude Code asks before each use instead: its allow rules are taken away and nothing is denied. It refuses if Claude Code would still not ask, because of a broader rule, the permission mode, or a sandbox set to allow commands. |
 | `tidy [--dry-run] [--yes]` | Stop Codex trusting folders that no longer exist. Folders on a disk that may only be unplugged are kept. |
 | `verify [--agent <id>] [--json]` | Check every change you have not undone: re-evaluate its saved checks and rescan for remaining modeled access. A later `off` or `readonly` replaces an earlier one for the same agent. |
-| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot. In a file edited since, only allowctl's own changes are taken back; a setting that both changed keeps the newer value, and is named. If the edits can't be told apart (the file no longer parses, or the snapshot is from 0.1.1 or older), nothing is changed unless forced, which discards them. Without `--snapshot`, undoes the latest change not yet undone. Alias: `undo`. |
+| `restore [--snapshot <id>] [--force] [--yes]` | Undo one change, named before you confirm: the latest one still in place, or the one `--snapshot` names. Later changes stay. If one of them would not hold without this change, nothing is changed, and you are told to undo that one first. Edits made since are kept; a setting that both changed keeps the newer value, and is named. If the edits can't be told apart (the file no longer parses, or the snapshot is from 0.1.1 or older), nothing is changed. `--force` puts the old files back whatever happened since, and names any later change it overwrote. Alias: `undo`. |
 | `diff [--json]` | Compare the two most recent scans. Agents that only one of them covered, for example after `--agent`, are named but not compared. |
 | `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code, Codex, and OpenCode as an MCP server. |
 | `serve` | Run a local MCP server so an agent can scan, preview, and, with your approval, restrict. See [Use it from your agent](#use-it-from-your-agent). |
@@ -139,7 +139,9 @@ Gemini CLI is restricted through a user-level settings file and an allowctl-mana
 ## State and safety
 
 - State lives in `${ALLOWCTL_HOME:-~/.allowctl}` with `0700` directories and `0600` files.
-- Every change made by `off`, `readonly`, and `revoke` is preceded by a snapshot. `setup` is the exception: it adds one server entry and takes no snapshot.
+- Every change made by `off`, `readonly`, `revoke`, and `tidy` is preceded by a snapshot. `setup` is the exception: it adds one server entry and takes no snapshot. After an `undo`, the saved files of every change no longer in place are deleted, because they can hold secrets; the record of the change stays. A change still in place keeps its copy.
+- A change to a settings file that belongs to the project, which a team may share, is pointed out before you confirm.
+- A rewritten JSON file keeps its indentation and line endings.
 - Snapshots contain the exact prior bytes of edited files. They may contain credentials, so they are owner-only.
 - Edits use a temp file, `fsync`, and atomic rename.
 - Before writing, allowctl re-hashes each target and aborts on a conflict.

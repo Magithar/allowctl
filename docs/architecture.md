@@ -123,26 +123,26 @@ Checks are independent of the adapter that created them: JSON pointers and TOML 
 ## Restore flow
 
 ```
-snapshot (default: the latest one not yet restored)
+snapshot (default: the latest one whose change is still in place)
   → verify every stored file against its recorded hash
-  → compare each current hash to the snapshot and to the states allowctl wrote since
+  → compare each current hash to the snapshot and to what this change wrote
   → a file edited since: merge (below); if that fails it is a conflict: stop, unless --force
   → write snapshot bytes / remove files that did not exist
   → write RestoreReceipt
 ```
 
-Accepting any state allowctl itself wrote lets repeated `restore` calls unwind a chain such as `readonly` followed by `off`. `undo` is an alias of `restore`.
+Repeated `restore` calls unwind a chain such as `readonly` followed by `off`. Undoing an older change out of order takes back only that change: the later ones are checked before and after the write, and if one no longer holds, the files are rolled back and the restore is refused. A later change without a receipt can't be checked, so it is refused as well. The receipt's `only` field records that later changes still stand. `undo` is an alias of `restore`.
 
-A snapshot holds each file as it was and as allowctl wrote it. For a file edited since, the merge works on settings, not lines: whatever still has the value allowctl wrote goes back, whatever was edited stays, and lists keep items added since. Later changes by allowctl are taken back first, newest to oldest. A setting that both changed keeps the newer value and is reported. TOML and JSON with comments are edited in place.
+A snapshot holds each file as it was and as allowctl wrote it. For a file edited since, the merge works on settings, not lines: whatever still has the value allowctl wrote goes back, whatever was edited stays, and lists keep items added since. A setting that both changed keeps the newer value and is reported. TOML and JSON with comments are edited in place.
 
-Restoring does not delete the apply receipt. `verify` leaves out changes that were undone. Once all of them are, it reports that the last applied policy is no longer in effect.
+Restoring does not delete the apply receipt or the snapshot manifest. It deletes the saved files of every snapshot no longer in place. `verify` leaves out changes that were undone. Once all of them are, it reports that the last applied policy is no longer in effect.
 
 ## State layout
 
 ```
 $ALLOWCTL_HOME/
   scans/            <scan-id>.json (the newest ten), latest.json
-  snapshots/        <snap-id>/manifest.json, files/000.bin, ...
+  snapshots/        <snap-id>/manifest.json, files/000.bin, 000.bin.after, ...
   applied/          <op-id>.json, latest.json
   restores/         <restore-id>.json
   audit.jsonl

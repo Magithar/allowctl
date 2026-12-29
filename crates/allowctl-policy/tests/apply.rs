@@ -310,7 +310,7 @@ fn undo_works_after_an_operation_that_stopped_before_its_receipt() {
 }
 
 #[test]
-fn the_first_snapshot_restores_past_later_operations_without_receipts() {
+fn a_later_operation_without_a_receipt_is_undone_first() {
     let fixture = Fixture::new();
     let claude_before = read(&fixture.claude());
     apply_profile(&fixture, Profile::ReadOnly);
@@ -319,7 +319,13 @@ fn the_first_snapshot_restores_past_later_operations_without_receipts() {
     assert_ne!(first, fixture.store.latest_snapshot().unwrap().unwrap().id);
     forget_receipts(&fixture);
 
-    allowctl_policy::restore(&fixture.ctx, &fixture.store, Some(&first), false).unwrap();
+    // Nothing says what the later one needs, so it can't be left standing.
+    let error =
+        allowctl_policy::restore(&fixture.ctx, &fixture.store, Some(&first), false).unwrap_err();
+    assert!(matches!(error, Error::Conflict { .. }), "{error}");
+    for _ in 0..2 {
+        allowctl_policy::restore(&fixture.ctx, &fixture.store, None, false).unwrap();
+    }
     assert_eq!(read(&fixture.claude()), claude_before);
 }
 

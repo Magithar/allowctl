@@ -36,12 +36,13 @@
 | Concurrent edit overwritten during apply | Every target is re-hashed against the plan immediately before writing; mismatch aborts before any write. |
 | Partial write leaves broken config | Temp file + `fsync` + atomic rename; rollback of all attempted files on failure. |
 | Crash after some writes | The snapshot is written before the edits and the receipt after them; restore can recover exact bytes. |
-| Restore clobbers unrelated edits | The current hash must equal the snapshot or a state allowctl itself wrote since; otherwise only the settings allowctl wrote are taken back and newer edits stay, or it is a conflict unless `--force`. |
+| Undoing an older change loosens a later lock | Only that change is taken back. The later ones are checked before and after; if one no longer holds, the files are rolled back and the restore is refused. |
+| Restore clobbers unrelated edits | The current hash must equal the snapshot or what the change being undone wrote; otherwise only the settings allowctl wrote are taken back and newer edits stay, or it is a conflict unless `--force`. |
 | Path traversal via `--snapshot` | Snapshot ids and stored filenames must be single components; manifests must match the requested id. Target paths inside a manifest are not yet checked against the original files; tampering with one needs a same-user attacker. |
 | Symlink attack during edit/restore | Symlinked targets are refused; writes replace rather than follow links. |
 | Snapshot tampering | Snapshot file hashes are verified before restore. |
 | Secret leakage in output and state | Rule text is held in memory only; output, JSON, scans, receipts, and the audit log carry redacted summaries, ids, and digests. Parser errors omit source lines. MCP env values are never printed; control characters are sanitized. |
-| Secret leakage in snapshots | Snapshots are stored `0600` in `0700` directories and documented as secret-bearing. |
+| Secret leakage in snapshots | Snapshots are stored `0600` in `0700` directories and documented as secret-bearing. Their files are deleted once the change was undone. |
 | Unbounded terminal output | Human output is capped; full data is available via `--json`. |
 | False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. Managed policy (server cache, MDM, files, requirements), hooks, plugins, extensions, trusted folders, launch profiles, and other authority allowctl cannot read or edit block a PASS. |
 | Hostile config strings (ANSI escapes) | Human output sanitizes control characters except tab. |

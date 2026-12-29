@@ -129,14 +129,26 @@ pub fn path(value: &str) -> String {
     value
         .split('/')
         .map(|part| {
-            if part.is_empty() {
-                String::new()
+            // Plain words name a folder: `private-notes` is not a password.
+            if part.is_empty() || is_wordy(part) {
+                part.to_string()
             } else {
                 text(part)
             }
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Only letters, separators, and numbers of up to four digits, in words short
+/// enough not to be a key.
+fn is_wordy(value: &str) -> bool {
+    value.len() <= MAX_SAFE_LEN
+        && value.split(['-', '_', '.', ' ']).all(|word| {
+            word.len() <= 20
+                && (word.chars().all(|ch| ch.is_ascii_alphabetic())
+                    || (word.len() <= 4 && word.chars().all(|ch| ch.is_ascii_digit())))
+        })
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -206,6 +218,12 @@ mod tests {
             path("/Users/me/0123456789abcdef0123/app"),
             "/Users/me/…/app"
         );
+        for shown in ["/private/tmp/token-app", "/x/secret santa_2024"] {
+            assert_eq!(path(shown), shown);
+        }
+        for hidden in ["/x/token-a1b2c3d4", "/x/key=abc"] {
+            assert_eq!(path(hidden), "/x/…");
+        }
     }
 
     #[test]

@@ -145,7 +145,7 @@ pub fn print_scan_human(report: &ScanReport) {
             report.unsupported_agents.len()
         );
     }
-    println!("Next: allowctl status, allowctl off --dry-run");
+    println!("Next: allowctl revoke, allowctl readonly --dry-run");
 }
 
 pub fn print_mcp_human(report: &ScanReport) {
@@ -332,7 +332,7 @@ pub fn print_status_human(report: &ScanReport) {
             unsupported_names(report)
         );
     }
-    println!("\nRecommended next step: allowctl off --dry-run");
+    println!("\nRecommended next step: allowctl readonly --dry-run");
 }
 
 pub fn print_plan_human(prepared: &PreparedPlan, dry_run: bool) {
@@ -527,12 +527,13 @@ pub fn print_restore_human(outcome: &RestoreOutcome) {
     for name in &outcome.kept {
         println!("Left at its newer value: {}", safe(name));
     }
-    println!(
-        "The last applied policy is no longer in effect; the apply receipt is kept for audit."
-    );
+    for name in &outcome.overwritten {
+        println!("Also overwrote a later change: {}", safe(name));
+    }
+    println!("That change is no longer in effect; the apply receipt is kept for audit.");
     if let Some(earlier) = &outcome.remaining_name {
         println!(
-            "An earlier change ({}) has not been undone. Run allowctl undo again to undo it.",
+            "Another change ({}) has not been undone. Run allowctl undo again to undo it.",
             earlier
         );
     }
@@ -658,6 +659,7 @@ pub fn restore_json(outcome: &RestoreOutcome) -> serde_json::Value {
         "forced": outcome.receipt.forced,
         "newer_edits_kept_in": &outcome.merged,
         "settings_left_at_newer_value": &outcome.kept,
+        "later_changes_overwritten": &outcome.overwritten,
         "remaining_snapshot_id": outcome.remaining.as_ref().map(|snapshot| &snapshot.id),
         "files": outcome.receipt.files.iter().map(|file| serde_json::json!({
             "path": file.path,

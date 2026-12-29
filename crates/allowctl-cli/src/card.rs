@@ -10,7 +10,8 @@ use allowctl_core::models::{AgentId, AgentScan, Effect, PermissionRule, RiskCate
 use serde::Serialize;
 
 use crate::plain::{
-    commands, inner, is_high, is_shell, profile_sandbox, server_name, short_name, word, words,
+    commands, inner, is_high, is_risky, is_shell, profile_sandbox, server_name, short_name, word,
+    words,
 };
 
 const MAX_NAMES: usize = 6;
@@ -421,7 +422,7 @@ fn ask_first(scan: &AgentScan) -> Vec<Ask> {
     }
     let mut rules: Vec<&PermissionRule> = scan
         .grants()
-        .filter(|rule| rule.effect == Effect::Allow && is_shell(rule) && is_high(rule.risk.level))
+        .filter(|rule| rule.effect == Effect::Allow && is_shell(rule) && is_risky(rule))
         .collect();
     if rules
         .iter()
@@ -451,7 +452,7 @@ fn ask_first(scan: &AgentScan) -> Vec<Ask> {
 
 /// What a person knows the command by, and the risk in a few words where it is
 /// a known one.
-fn command_risk(rule: &PermissionRule) -> (String, &'static str) {
+pub(crate) fn command_risk(rule: &PermissionRule) -> (String, &'static str) {
     let Some(command) = target(rule) else {
         return ("any command".to_string(), "");
     };
@@ -478,10 +479,63 @@ fn command_risk(rule: &PermissionRule) -> (String, &'static str) {
         "python" | "python3" | "node" | "ruby" | "perl" | "npx" | "uvx" | "bunx" => {
             "can run any code"
         }
-        "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" => "can install and run packages",
+        "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" if !is_script(rule) => {
+            "can install and run packages"
+        }
+        "docker" | "podman" => "can run any program",
+        "git" if pushes(rule) => "can publish your code",
+        "gh" => "can act as you on GitHub",
         _ => "",
     };
     (server_name(name), why)
+}
+
+/// A rule for one of the project's own scripts, such as `npm run test`. It does
+/// what the project says, so it is not worth a warning of its own.
+pub(crate) fn is_script(rule: &PermissionRule) -> bool {
+    let name = rule
+        .specifier
+        .as_deref()
+        .and_then(allowctl_core::redact::command_name)
+        .unwrap_or_default();
+    let mut words = name.split(' ');
+    match (words.next(), words.next(), words.next()) {
+        (Some("npm" | "pnpm" | "yarn" | "bun"), Some("test" | "start"), _) => true,
+        (Some("npm" | "pnpm" | "yarn" | "bun"), Some("run"), Some(script)) => script != "…",
+        _ => false,
+    }
+}
+
+/// `git push`, or all of git.
+fn pushes(rule: &PermissionRule) -> bool {
+    let name = rule
+        .specifier
+        .as_deref()
+        .and_then(allowctl_core::redact::command_name)
+        .unwrap_or_default();
+    name == "git" || name.starts_with("git push")
+}
+
+/// The names of the risky commands, and the ids of their rules. Empty where
+/// asking first can't work.
+pub(crate) fn worth_asking(scan: &AgentScan) -> (Vec<String>, Vec<String>) {
+    let ids: Vec<String> = ask_first(scan)
+        .into_iter()
+        .flat_map(|command| command.ids)
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for id in &ids {
+        for name in scan
+            .grants()
+            .filter(|rule| rule.id == *id)
+            .map(crate::plain::brief)
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    (names, ids)
 }
 
 /// Where a person takes an allow rule back.

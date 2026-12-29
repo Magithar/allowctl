@@ -9,18 +9,30 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 - `revoke --ask`: Claude Code asks before each use instead of being blocked. It only takes allow rules away: it adds no deny rule and leaves the other agents' files alone. If any of the grants is gone or can't be set to ask, nothing is changed. That includes when Claude Code would still not ask, because another rule allows the same, or its permission mode or sandbox settings answer for you.
 - `tidy`: Codex stops trusting folders that no longer exist. A folder on a disk that may only be unplugged is kept, and so is everything else in `config.toml`. `undo` brings them back. On the card, `"tidy": true` marks the problem it fixes.
 - `status --line --card`: a problem `revoke --ask` fixes lists its commands under `ask`, each with its name, its risk where known, and its grant IDs, for a dashboard to offer.
-- `allowctl revoke` on its own lists what your agents can do without asking, and lets you pick by number what to take away. For Claude Code it offers to ask you each time instead.
+- `allowctl revoke` on its own lists what your agents can do without asking, and lets you pick by number. For Claude Code it offers to ask you each time instead of blocking.
 - `scripts/agent-check.py` runs the real Claude Code and Gemini CLI against a scripted model on your computer, with no account. The weekly check now runs it.
 
 ### Changed
 
 - `undo` keeps edits made since. It takes back only what allowctl changed, instead of stopping because the file is different. A setting that both changed keeps the newer value, and `undo` names it. Changes made with 0.1.1 or older still stop, because their snapshots don't hold enough.
-- After undoing one of several changes, `undo` says how many permissions an earlier `revoke` or `tidy` covers, instead of calling it `off`.
+- `allowctl` on its own offers two things: have Claude Code ask before each risky command, or make your agents read-only. Before, it offered only read-only.
+- `undo` names the change before asking, such as `ask first: git push, rm`, and says so right away when there is nothing left to undo.
+- `scan` gives the riskiest commands a line each, with the reason. The project's own scripts, such as `npm run test`, are no longer marked as risky, and no longer counted on the card.
+- `revoke` lists the riskiest permissions first and takes `risky` for all of those marked. A long list starts with 15.
+- A change to a settings file that belongs to the project, which a team may share, is pointed out before you confirm.
+- Rewritten JSON settings keep their indentation and line endings.
+- `tidy` shows folder names made of plain words, such as `private-notes`, instead of `…`.
+- `status`, `mcp`, and `diff` still work, but are no longer listed in `--help`.
 - `verify` says what your agents can do again and which command fixes it, instead of listing every check. `--details` still lists them.
 - `revoke` and `tidy` say what will change in plain words. `--details` shows the full plan.
 - `scan` names a command as exactly as its rules do, such as `npm run test` instead of `npm`. Arguments that could hold a secret stay hidden.
 - Only the ten newest scans are kept. Older ones are deleted at the next scan.
 - `verify --json` lists every operation it checked under `operations`. The MCP server's `verify` has a null `profile` and sets `only_selected_permissions_checked` when no profile is in force.
+
+### Security
+
+- Undoing an older change with `undo --snapshot` no longer removes a later `readonly` or `off` with it. That happened without a word. Now only that change is taken back, and if a later one would not hold without it, nothing is changed.
+- `undo` deletes the saved copies of settings it no longer needs. They can hold secrets, and used to stay in `~/.allowctl` forever. The first `undo` with this version also deletes the ones left by changes undone earlier.
 
 ### Fixed
 

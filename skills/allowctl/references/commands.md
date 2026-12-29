@@ -192,7 +192,8 @@ time. Always pass the snapshot ID returned by the apply operation you are undoin
 the ID is unknown, do not run `restore`; inspect the operation output or ask the user.
 `allowctl undo` is the same command.
 
-In a file that changed after the apply, restore takes back only allowctl's own settings
+Only the named change is undone. If a later one would not hold without it, nothing is
+changed and the error names the one to undo first. In a file that changed after the apply, restore takes back only allowctl's own settings
 and keeps the other edits. If it can't tell them apart, it refuses unless `--force` is
 passed. `--force` can discard unrelated edits and must be an explicit user choice.
 
@@ -202,6 +203,7 @@ passed. `--force` can discard unrelated edits and must be an explicit user choic
 | `snapshot_id`, `source_operation_id`, `profile` | The snapshot restored and the operation that created it. |
 | `forced` | Whether `--force` was used. |
 | `newer_edits_kept_in[]` | Files edited since the apply, with those edits kept. |
+| `later_changes_overwritten[]` | With `--force`, later changes it overwrote. Run `verify` and tell the user. |
 | `settings_left_at_newer_value[]` | Settings changed since, so not put back. Tell the user. |
 | `remaining_snapshot_id` | The next snapshot that can be undone, or `null`. |
 | `files[]` | `path`, `before_hash`, `after_hash`. |

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <b>See what your AI coding agents can do without asking you, and make them read-only with one command.</b><br/>
+  <b>See what your AI coding agents can do without asking you, and make them ask first or read-only.</b><br/>
   Works with <a href="https://code.claude.com/docs">Claude Code</a>, <a href="https://developers.openai.com/codex">OpenAI Codex</a>, and <a href="https://opencode.ai">OpenCode</a>, with <a href="https://github.com/google-gemini/gemini-cli">Gemini CLI</a> as a preview.
 </p>
 
@@ -26,14 +26,15 @@
 
 ## Why allowctl
 
-Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you the full list and can switch your agents to look-but-don't-touch. You can undo it anytime.
+Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you what they can do, riskiest first. It can make Claude Code ask you again before the risky commands, or switch your agents to look-but-don't-touch. You can undo it anytime.
 
 ```text
 Claude Code
   Can do this without asking you:
-    ! Run any command on this computer
+    ! Run rm: deletes files
+    ! Run curl: can send and download files
     ! Use the connected github tools (MCP)
-    - Open docs.example.com
+    - Run certain commands: npm run test, ls
 ```
 
 It runs only on your computer and needs no account or token. Ready? [Install it](#install), then try [your first run](#your-first-run).
@@ -62,18 +63,16 @@ If you later see `command not found`, see [Something not working?](#something-no
 allowctl
 ```
 
-**2. Make them read-only.** After the list, `allowctl` shows what would change and asks:
+**2. Choose what to do about it.** After the list, `allowctl` asks:
 
 ```text
-What will change:
-  Claude Code: can still read files and use the web, but can't run commands, change files, start other agents, or use connected tools (MCP)
+  1. Ask me first. Claude Code asks before each risky command: rm, curl. The rest stays as it is.
+  2. Read-only. Your agents can look but not touch, until you undo it.
 
-This edits 1 settings file, and saves a copy first.
-
-Make this change? You can undo it anytime with allowctl undo. [y/N]
+Type 1 or 2, or press Enter to change nothing:
 ```
 
-Type `y` to go ahead, or press Enter to leave everything as it is.
+It then shows exactly what would change. Type `y` to go ahead, or press Enter to leave everything as it is. If Claude Code has no risky commands that it could ask about, `allowctl` offers only read-only.
 
 **3. Start a new chat in your agent.** Chats that are already open keep their old permissions. (OpenCode 2 applies the change right away.)
 
@@ -105,15 +104,16 @@ The agent shows you every change and asks for your approval. If you can choose, 
 
 | Run this | To |
 | --- | --- |
-| [`allowctl`](#your-first-run) | See what your agents can do, and choose whether to make them read-only |
+| [`allowctl`](#your-first-run) | See what your agents can do, and make them ask first or read-only |
 | [`allowctl readonly`](#readonly-or-off) | Let agents look but not touch |
 | [`allowctl off`](#readonly-or-off) | Do the same, and also block web access |
-| [`allowctl revoke`](docs/reference.md#commands) | Pick single permissions to take away, or have Claude Code ask first |
+| [`allowctl revoke`](docs/reference.md#commands) | Pick from the full list what Claude Code must ask about first, or what your agents may never do |
+| [`allowctl tidy`](docs/reference.md#commands) | Stop Codex trusting folders that no longer exist |
 | [`allowctl verify`](#something-not-working) | Check that the restrictions are still in place |
-| [`allowctl undo`](docs/reference.md#commands) | Undo the last change; repeat to undo earlier ones |
+| [`allowctl undo`](docs/reference.md#commands) | Undo the last change, after naming it; repeat to undo earlier ones |
 | [`allowctl setup`](#prefer-to-click) | Approve changes from inside your agent |
 
-`readonly`, `off`, and `undo` ask before changing anything. Useful extras:
+Every command that changes something asks first. Useful extras:
 
 - `--agent claude` changes one agent instead of all of them (also `codex`, `opencode`, or `gemini`).
 - `--dry-run` shows what `readonly` or `off` would do, without doing it.
@@ -163,7 +163,7 @@ With both installed, add it once:
 board blocks add access --run "allowctl status --line --card" --title Access
 ```
 
-This needs modBOARD 0.16.0 or newer (`npm install --global modboard`). The card only shows things: it never changes a permission. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
+This needs modBOARD 0.16.0 or newer (`npm install --global modboard`). The card itself changes nothing; in the modBOARD panel, buttons can run `allowctl revoke --ask` and `allowctl tidy` for you, with an undo. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
 
 ---
 
@@ -183,9 +183,9 @@ When something like this is left over, `allowctl` tells you instead of claiming 
 ## Is it safe to run?
 
 - **It asks first.** Every change is shown before you approve it.
-- **It saves a copy first.** `readonly` and `off` save your exact settings, and `undo` puts them back. If a file was edited in the meantime, `undo` takes back only what allowctl changed and keeps the rest. If it can't tell the two apart, it stops and changes nothing.
+- **It saves a copy first.** Your exact settings are saved before every change, and `undo` puts them back. It undoes one change and never loosens a later one. If a file was edited in the meantime, `undo` takes back only what allowctl changed and keeps the rest. If it can't tell the two apart, it stops and changes nothing.
 - **It stays on your computer.** `allowctl` itself uses no network, account, or tracking. If you use it from inside an agent, that agent's model sees the results.
-- **It hides secrets.** Rules are shown in shortened form. The saved copies can contain secrets from your settings, so only your user account can read them (in `~/.allowctl`).
+- **It hides secrets.** Rules are shown in shortened form. The saved copies can contain secrets from your settings, so only your user account can read them (in `~/.allowctl`), and `undo` deletes the ones it no longer needs.
 
 More in [state and safety](docs/reference.md#state-and-safety) and the [threat model](docs/threat-model.md).
 

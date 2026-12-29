@@ -1,6 +1,7 @@
 //! JSON with comments and trailing commas, edited without disturbing the rest
 //! of the file.
 
+use serde::Serialize;
 use serde_json::Value;
 
 /// Blanks comments with spaces, so byte offsets still match the original.
@@ -79,6 +80,28 @@ pub fn parse(text: &str) -> serde_json::Result<Value> {
         return Ok(Value::Object(Default::default()));
     }
     serde_json::from_str(&clean)
+}
+
+/// `value` as text, laid out like `like`: its indentation and line endings.
+pub fn format_like(value: &Value, like: Option<&str>) -> serde_json::Result<String> {
+    let like = like.unwrap_or_default();
+    let indent = like
+        .lines()
+        .map(|line| &line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
+        .find(|indent| !indent.is_empty())
+        .unwrap_or("  ");
+    let mut out = Vec::new();
+    let style = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    value.serialize(&mut serde_json::Serializer::with_formatter(&mut out, style))?;
+    let mut text = String::from_utf8(out).expect("JSON is UTF-8");
+    if like.ends_with('\n') || !like.contains('\n') {
+        text.push('\n');
+    }
+    Ok(if like.contains("\r\n") {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    })
 }
 
 /// Sets one top-level key of the object in `text`, leaving every other byte as
@@ -195,6 +218,20 @@ fn value_span(clean: &str, key: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rewritten_file_keeps_its_layout() {
+        let value = serde_json::json!({"a": {"b": [1]}});
+        for text in [
+            "{\r\n\t\"a\": {\r\n\t\t\"b\": [\r\n\t\t\t1\r\n\t\t]\r\n\t}\r\n}\r\n",
+            "{\n    \"a\": {\n        \"b\": [\n            1\n        ]\n    }\n}",
+        ] {
+            assert_eq!(format_like(&value, Some(text)).unwrap(), text);
+        }
+        assert!(format_like(&value, Some("{}"))
+            .unwrap()
+            .ends_with("  }\n}\n"));
+    }
     use serde_json::json;
 
     const TEXT: &str = "{\n  // é, \"theme\": 1, }\n  \"url\": \"http://x/*y*/\", /* a, } */\n  \"theme\": { \"a\": [1, 2,], }, // keep\n}\n";

@@ -1582,7 +1582,7 @@ fn plan_gemini(
     }
 
     if changes {
-        let after = format_json(&value)?;
+        let after = format_json(&value, item.original.as_deref())?;
         if item.original.as_deref() != Some(after.as_str()) {
             plan.actions.push(FileAction {
                 path: settings_path.clone(),
@@ -2052,11 +2052,9 @@ fn remove_dangerous(value: Option<&mut Value>, profile: Profile) -> bool {
     before != array.len()
 }
 
-fn format_json(value: &Value) -> Result<String> {
-    let mut output = serde_json::to_string_pretty(value)
-        .map_err(|error| Error::policy(format!("cannot serialize settings: {error}")))?;
-    output.push('\n');
-    Ok(output)
+fn format_json(value: &Value, like: Option<&str>) -> Result<String> {
+    allowctl_core::jsonc::format_like(value, like)
+        .map_err(|error| Error::policy(format!("cannot serialize settings: {error}")))
 }
 
 fn setting_is_controllable(
