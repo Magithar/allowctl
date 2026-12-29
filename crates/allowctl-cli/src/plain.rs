@@ -328,7 +328,7 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
         }
     }
 
-    let commands = commands(scan, effect);
+    let commands = named_commands(scan, effect);
     for rule in scan.grants().filter(|rule| rule.effect == effect) {
         match rule.pool.as_str() {
             // Shown on their own line: being connected is not being pre-approved.
@@ -414,6 +414,37 @@ pub(crate) fn commands(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> 
         }
     }
     commands
+}
+
+/// `commands`, with each one as exact as its rules: `npm run test`, not `npm`,
+/// when that is all the agent may run.
+fn named_commands(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
+    let mut rules: Vec<(&str, String)> = scan
+        .grants()
+        .filter(|rule| rule.effect == effect && rule.pool != "core" && is_shell(rule))
+        .filter_map(|rule| rule.specifier.as_deref())
+        .filter_map(|rule| Some((rule, allowctl_core::redact::command_name(rule)?)))
+        .collect();
+    rules.sort_unstable();
+    rules.dedup();
+    commands(scan, effect)
+        .into_iter()
+        .map(|(name, high)| {
+            let own: Vec<&String> = rules
+                .iter()
+                .map(|(_, command)| command)
+                .filter(|command| command.split(' ').next() == Some(name.as_str()))
+                .collect();
+            let text = match own[..] {
+                // One rule allows the whole program.
+                _ if own.contains(&&name) => name,
+                [only] => only.clone(),
+                [] => name,
+                _ => format!("{name} ({} commands)", own.len()),
+            };
+            (text, high)
+        })
+        .collect()
 }
 
 pub(crate) fn is_high(level: RiskLevel) -> bool {
@@ -584,14 +615,25 @@ pub fn print_plan(prepared: &PreparedPlan) {
     let edit = &prepared.edit;
     if edit.actions.is_empty() {
         if edit.already_compliant {
-            say!("Already restricted; nothing to change.");
+            say!(
+                "{}; nothing to change.",
+                if edit.grant_ids.is_some() {
+                    "Already done"
+                } else {
+                    "Already restricted"
+                }
+            );
         } else {
             say!("allowctl found nothing it can change.");
         }
     } else {
-        say!("What will change:");
-        for line in changes(prepared) {
-            say!("  {line}");
+        if edit.grant_ids.is_some() {
+            print_selected(prepared);
+        } else {
+            say!("What will change:");
+            for line in changes(prepared) {
+                say!("  {line}");
+            }
         }
         say!(
             "\nThis edits {} settings file{}, and saves a copy first.",
@@ -602,6 +644,142 @@ pub fn print_plan(prepared: &PreparedPlan) {
     for warning in &edit.warnings {
         say!("Note: {}", safe(warning));
     }
+}
+
+/// What a change to selected permissions does, one list per agent.
+fn print_selected(prepared: &PreparedPlan) {
+    let mut agents: Vec<AgentId> = prepared.selected.iter().map(|rule| rule.agent).collect();
+    agents.sort();
+    agents.dedup();
+    for agent in agents {
+        let name = agent.display_name();
+        // Two rules can read the same once a private part is hidden, so compare
+        // the rules, not the lines.
+        let mut rules: Vec<&PermissionRule> = Vec::new();
+        for rule in prepared.selected.iter().filter(|rule| rule.agent == agent) {
+            if !rules.iter().any(|known| same_permission(known, rule)) {
+                rules.push(rule);
+            }
+        }
+        let lines: Vec<String> = rules.into_iter().map(permission).collect();
+        match prepared.edit.label {
+            Some("ask first") => say!("{name} will ask you before it can:"),
+            Some("tidy") => say!(
+                "{name} will stop trusting {} that no longer exist{}:",
+                if lines.len() == 1 {
+                    "1 folder".to_string()
+                } else {
+                    format!("{} folders", lines.len())
+                },
+                if lines.len() == 1 { "s" } else { "" }
+            ),
+            _ => say!("{name} will no longer be allowed to:"),
+        }
+        for line in lines.iter().take(MAX_ITEMS) {
+            say!("  - {}", safe(line));
+        }
+        if lines.len() > MAX_ITEMS {
+            say!("  ... and {} more", lines.len() - MAX_ITEMS);
+        }
+    }
+}
+
+/// One permission in everyday words, exact enough to tell it from the others.
+pub fn permission(rule: &PermissionRule) -> String {
+    let target = inner(&rule.display).filter(|text| !matches!(*text, "" | "*" | "**"));
+    if rule.pool == "trust_level" {
+        // `display` hides a long name in a path as if it were a password.
+        let path = rule.specifier.as_deref().unwrap_or(&rule.display);
+        return allowctl_core::redact::path(path);
+    }
+    if is_shell(rule) {
+        return match target {
+            None => "Run any command on this computer".to_string(),
+            Some(shown) => {
+                let rule = rule.specifier.as_deref().unwrap_or(shown);
+                let name = allowctl_core::redact::command_name(rule)
+                    .unwrap_or_else(|| "a command allowctl can't name".to_string());
+                if rule.ends_with('*') && !name.ends_with('…') {
+                    format!("Run {name}, with any options")
+                } else {
+                    format!("Run {name}")
+                }
+            }
+        };
+    }
+    if rule.pool == "mcp_server" {
+        return format!(
+            "Use the connected {} tools (MCP)",
+            target.unwrap_or(&rule.display)
+        );
+    }
+    // One tool of a server: name it, not just the server.
+    if rule.risk.category == RiskCategory::McpServer {
+        return format!("Use {}", target.unwrap_or(&rule.display));
+    }
+    describe(rule)
+}
+
+fn same_permission(a: &PermissionRule, b: &PermissionRule) -> bool {
+    a.agent == b.agent
+        && a.pool == b.pool
+        && a.tool == b.tool
+        && a.specifier == b.specifier
+        && a.raw == b.raw
+}
+
+/// The permissions `allowctl revoke` can offer, riskiest first. The same one in
+/// two files is one choice. Folders that are gone are left to `allowctl tidy`.
+pub fn choices(report: &ScanReport) -> Vec<(String, Vec<&PermissionRule>)> {
+    let mut rules: Vec<&PermissionRule> = report
+        .grants()
+        .filter(|rule| rule.effect == Effect::Allow && rule.controllable)
+        .filter(|rule| !matches!(rule.pool.as_str(), "core" | "plugin"))
+        .filter(|rule| !crate::card::is_gone(rule))
+        .collect();
+    rules.sort_by_key(|rule| (std::cmp::Reverse(rule.risk.level.rank()), rule.agent));
+    let mut choices: Vec<(String, Vec<&PermissionRule>)> = Vec::new();
+    for rule in rules {
+        let what = if rule.pool == "trust_level" {
+            format!("Load settings from {}", permission(rule))
+        } else {
+            permission(rule)
+        };
+        let text = format!("{}: {what}", short_name(rule.agent));
+        match choices
+            .iter_mut()
+            .find(|(_, known)| same_permission(known[0], rule))
+        {
+            Some((_, known)) => known.push(rule),
+            None => choices.push((text, vec![rule])),
+        }
+    }
+    // Different ones that read the same get their id, to tell them apart.
+    let texts: Vec<String> = choices.iter().map(|(text, _)| text.clone()).collect();
+    for (text, rules) in &mut choices {
+        if texts.iter().filter(|known| *known == text).count() > 1 {
+            *text = format!("{text} [{}]", rules[0].id);
+        }
+    }
+    choices
+}
+
+/// `1 3-5, 7` as places in a list of `count`. `None` if any part is not one.
+pub fn picked(line: &str, count: usize) -> Option<Vec<usize>> {
+    let mut places = std::collections::BTreeSet::new();
+    for part in line
+        .split([' ', ',', '\t'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let (first, last): (usize, usize) = (first.parse().ok()?, last.parse().ok()?);
+        if first == 0 || last > count || first > last {
+            return None;
+        }
+        places.extend(first - 1..last);
+    }
+    Some(places.into_iter().collect())
 }
 
 /// One line per distinct effect, naming the agents it applies to.
@@ -635,36 +813,92 @@ fn effect(agent: AgentId, profile: Profile) -> &'static str {
 }
 
 pub fn print_verify(report: &VerifyReport) {
-    if report.passed() {
+    if report.passed() && report.grant_ids.is_some() {
+        say!("PASS: the permissions allowctl removed are still gone. Nothing else was checked.");
+    } else if report.passed() {
         say!("PASS: the restrictions are in place.");
     } else if report.control_failures() == 0 {
         say!(
             "INCOMPLETE: the restrictions are in place, but these are outside allowctl's control:"
         );
     } else {
-        say!("FAIL: some restrictions are not in place:");
-        for check in report.checks.iter().filter(|check| !check.passed) {
-            say!("  - {}: {}", safe(&check.description), safe(&check.detail));
+        if report.undone {
+            say!("FAIL: nothing is restricted, because the last change was undone.");
+        } else {
+            say!("FAIL: some restrictions are not in place.");
         }
+        print_missing(report);
     }
-    for violation in report.violations.iter().take(MAX_ITEMS) {
+    // What a fix can't reach, or what was selected, is named one by one.
+    let named: Vec<_> = report
+        .violations
+        .iter()
+        .filter(|violation| !violation.controllable || report.grant_ids.is_some())
+        .collect();
+    for violation in named.iter().take(MAX_ITEMS) {
         say!(
             "  - {}: {}",
             violation.agent.display_name(),
             safe(&everyday(&violation.description))
         );
     }
-    if report.violations.len() > MAX_ITEMS {
+    if named.len() > MAX_ITEMS {
         say!(
             "  ... and {} more: allowctl verify --details",
-            report.violations.len() - MAX_ITEMS
+            named.len() - MAX_ITEMS
         );
+    }
+    if report.control_failures() > 0 && !report.undone {
+        match report.grant_ids {
+            Some(_) => say!("To take a permission away again: allowctl revoke"),
+            None => say!("To put them back: allowctl {}", report.profile),
+        }
+        say!("Every check: allowctl verify --details");
     }
     if !report.scan.unsupported_agents.is_empty() {
         say!(
             "Not checked (unsupported): {}.",
             unsupported_names(&report.scan)
         );
+    }
+}
+
+/// What each agent that lost a restriction can do now.
+fn print_missing(report: &VerifyReport) {
+    let mut unknown = 0;
+    for check in report.checks.iter().filter(|check| !check.passed) {
+        unknown += usize::from(check.agents.is_empty());
+    }
+    for scan in &report.scan.agents {
+        let missing = report
+            .checks
+            .iter()
+            .filter(|check| !check.passed && check.agents.contains(&scan.agent))
+            .count();
+        let open = report
+            .violations
+            .iter()
+            .any(|violation| violation.controllable && violation.agent == scan.agent);
+        if missing == 0 && !open {
+            continue;
+        }
+        let name = scan.agent.display_name();
+        let can: Vec<String> = abilities(scan, Effect::Allow)
+            .into_iter()
+            .filter(|(_, high)| *high)
+            .map(|(text, _)| text)
+            .collect();
+        if can.is_empty() {
+            say!("  - {name}: some of its blocks are gone, so it may do more than you chose");
+        } else {
+            say!("  - {name} can do this without asking you:");
+            for text in can.iter().take(MAX_ITEMS) {
+                say!("      {}", safe(text));
+            }
+        }
+    }
+    if unknown > 0 {
+        say!("  - a settings file allowctl changed is missing or is no longer used");
     }
 }
 
@@ -689,4 +923,18 @@ fn everyday(description: &str) -> String {
             "if you still use version 1.x, a project's settings can undo this",
         )
         .replace("can act outside the applied policy", "can still run")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picked;
+
+    #[test]
+    fn numbers_ranges_and_mistakes() {
+        assert_eq!(picked("1 3-5, 4", 5), Some(vec![0, 2, 3, 4]));
+        assert_eq!(picked(" ", 5), Some(vec![]));
+        for wrong in ["0", "6", "3-1", "x", "1 x", "-2", "2-9"] {
+            assert_eq!(picked(wrong, 5), None, "{wrong}");
+        }
+    }
 }

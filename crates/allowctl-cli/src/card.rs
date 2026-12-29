@@ -36,6 +36,22 @@ struct Problem {
     #[serde(skip_serializing_if = "String::is_empty")]
     detail: String,
     fix: String,
+    /// The commands to choose from for `allowctl revoke --ask`; all of them is
+    /// the whole fix. Empty where asking first can't fix it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ask: Vec<Ask>,
+    /// Whether `allowctl tidy` fixes it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tidy: bool,
+}
+
+/// A command the agent can be made to ask about, and the grant ids that let it.
+#[derive(Serialize)]
+struct Ask {
+    name: String,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    why: &'static str,
+    ids: Vec<String>,
 }
 
 /// `High` and `Review` matter now; `Tidy` can wait.
@@ -132,7 +148,7 @@ impl Access {
             },
             web: reach(opens_any(scan), has("web") || has("some sites"), is_fetch),
             trusted: trust.len(),
-            gone: trust.iter().filter(|rule| is_gone(rule)).count(),
+            gone: gone_folders(scan).count(),
             words,
         }
     }
@@ -182,13 +198,20 @@ fn opens_any(scan: &AgentScan) -> bool {
         .any(|rule| rule.effect == Effect::Allow && is_fetch(rule) && target(rule).is_none())
 }
 
+/// The folders Codex trusts that are gone.
+pub(crate) fn gone_folders(scan: &AgentScan) -> impl Iterator<Item = &PermissionRule> {
+    scan.grants()
+        .filter(|rule| rule.pool == "trust_level" && rule.effect == Effect::Allow && is_gone(rule))
+}
+
 /// A trusted folder that isn't there any more. One on a disk that may only be
 /// unplugged doesn't count.
-fn is_gone(rule: &PermissionRule) -> bool {
+pub(crate) fn is_gone(rule: &PermissionRule) -> bool {
     let Some(path) = rule.specifier.as_deref().map(Path::new) else {
         return false;
     };
-    path.is_absolute()
+    rule.pool == "trust_level"
+        && path.is_absolute()
         && !["/Volumes", "/mnt", "/media", "/run/media"]
             .iter()
             .any(|disk| path.starts_with(disk))
@@ -210,6 +233,12 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
             text: format!("{agent} {text}"),
             detail,
             fix,
+            ask: if matches!(id, "any-command" | "risky-commands") {
+                ask_first(scan)
+            } else {
+                Vec::new()
+            },
+            tidy: id == "gone-folders" && gone_folders(scan).all(|rule| rule.controllable),
         })
     };
     let none = String::new;
@@ -373,10 +402,86 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
             Level::Tidy,
             &format!("still trusts {folders}"),
             none(),
-            format!("remove {them} from Codex's config.toml"),
+            if gone_folders(scan).all(|rule| rule.controllable) {
+                "run allowctl tidy".to_string()
+            } else {
+                format!("remove {them} from Codex's config.toml")
+            },
         );
     }
     found
+}
+
+/// The risky commands, riskiest first, when without their rules the agent asks.
+/// Not when something else would still allow them, nor when a rule is in a file
+/// allowctl doesn't modify.
+fn ask_first(scan: &AgentScan) -> Vec<Ask> {
+    if scan.agent != AgentId::ClaudeCode {
+        return Vec::new();
+    }
+    let mut rules: Vec<&PermissionRule> = scan
+        .grants()
+        .filter(|rule| rule.effect == Effect::Allow && is_shell(rule) && is_high(rule.risk.level))
+        .collect();
+    if rules
+        .iter()
+        .any(|rule| !rule.controllable || rule.pool != "allow")
+    {
+        return Vec::new();
+    }
+    let ids: Vec<String> = rules.iter().map(|rule| rule.id.clone()).collect();
+    if allowctl_policy::why_claude_would_not_ask(scan, &ids).is_some() {
+        return Vec::new();
+    }
+    rules.sort_by_key(|rule| std::cmp::Reverse(rule.risk.level.rank()));
+    let mut commands: Vec<Ask> = Vec::new();
+    for rule in rules {
+        let (name, why) = command_risk(rule);
+        match commands.iter_mut().find(|known| known.name == name) {
+            Some(known) => known.ids.push(rule.id.clone()),
+            None => commands.push(Ask {
+                name,
+                why,
+                ids: vec![rule.id.clone()],
+            }),
+        }
+    }
+    commands
+}
+
+/// What a person knows the command by, and the risk in a few words where it is
+/// a known one.
+fn command_risk(rule: &PermissionRule) -> (String, &'static str) {
+    let Some(command) = target(rule) else {
+        return ("any command".to_string(), "");
+    };
+    let name = command.split_whitespace().next().unwrap_or_default();
+    let name = name.trim_end_matches(":*");
+    if name.is_empty() || !name.starts_with(|first: char| first.is_ascii_alphanumeric()) {
+        return ("one allowctl can't name".to_string(), "");
+    }
+    if name.chars().all(|c| c.is_ascii_digit()) {
+        return (name.to_string(), "not a program, so probably a leftover");
+    }
+    let why = match name {
+        "find" => "can also delete files",
+        "nohup" => "keeps running after the chat ends",
+        "rm" | "rmdir" => "deletes files",
+        "mv" | "cp" => "can overwrite files",
+        "sed" | "tee" => "can change files",
+        "sudo" => "runs as administrator",
+        "chmod" | "chown" => "changes who can use a file",
+        "kill" | "killall" | "pkill" => "stops other programs",
+        "curl" | "wget" => "can send and download files",
+        "ssh" | "scp" | "rsync" => "can reach other computers",
+        "sh" | "bash" | "zsh" | "eval" | "env" | "xargs" | "awk" => "can run any other command",
+        "python" | "python3" | "node" | "ruby" | "perl" | "npx" | "uvx" | "bunx" => {
+            "can run any code"
+        }
+        "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" => "can install and run packages",
+        _ => "",
+    };
+    (server_name(name), why)
 }
 
 /// Where a person takes an allow rule back.

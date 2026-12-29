@@ -313,7 +313,8 @@ fn restore_detects_conflicts_and_force_overwrites() {
 
     fixture.run_ok(&["off", "--all", "--yes"]);
     let mut edited = fs::read_to_string(fixture.codex_config()).unwrap();
-    edited.push_str("\nmanual_edit = true\n");
+    // Nothing can be told apart in a file that no longer parses.
+    edited.push_str("\nmanual_edit = = true\n");
     fs::write(fixture.codex_config(), &edited).unwrap();
 
     let conflict = fixture.run(&["restore", "--yes"]);
@@ -324,6 +325,132 @@ fn restore_detects_conflicts_and_force_overwrites() {
 
     fixture.run_ok(&["restore", "--force", "--yes"]);
     assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_before);
+}
+
+#[test]
+fn undo_keeps_what_the_agent_and_the_person_changed_since() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    fixture.write_codex("# mine\nsandbox_mode = \"workspace-write\"\n");
+    fixture.run_ok(&["readonly", "--yes"]);
+    let mut claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    claude["theme"] = Value::from("dark");
+    claude["permissions"]["defaultMode"] = Value::from("plan");
+    fixture.write_claude(&claude.to_string());
+    let mut codex = fs::read_to_string(fixture.codex_config()).unwrap();
+    codex.push_str("\n[projects.\"/new\"]\ntrust_level = \"trusted\"\n");
+    fixture.write_codex(&codex);
+
+    let undone = fixture.json(&["undo", "--yes", "--json"]);
+    assert_eq!(undone["newer_edits_kept_in"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        undone["settings_left_at_newer_value"],
+        serde_json::json!(["permissions.defaultMode"])
+    );
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(
+        claude,
+        serde_json::json!({"permissions":{"allow":["Bash"],"defaultMode":"plan"},"theme":"dark"})
+    );
+    let codex = fs::read_to_string(fixture.codex_config()).unwrap();
+    assert!(
+        codex.contains("# mine\nsandbox_mode = \"workspace-write\"")
+            && codex.contains("[projects.\"/new\"]")
+            && !codex.contains("approval_policy"),
+        "{codex}"
+    );
+    assert!(stderr(&fixture.run(&["undo", "--yes"])).contains("nothing left to undo"));
+}
+
+/// Single-permission changes are recorded under `off`, which nobody chose, so
+/// saying it would read as if the agents were locked.
+#[test]
+fn undo_does_not_call_a_single_permission_change_off() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash(find:*)"]}}"#);
+    fixture.write_codex("[projects.\"/gone/for/good\"]\ntrust_level = \"trusted\"\n");
+    let scan = fixture.json(&["scan", "--json"]);
+    let id = scan["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|agent| agent["permissions"].as_array().unwrap())
+        .find(|rule| rule["display"] == "Bash(find:*)")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    fixture.run_ok(&["revoke", "--ask", "--grant", id, "--yes"]);
+    fixture.run_ok(&["tidy", "--yes"]);
+    fixture.run_ok(&["readonly", "--yes"]);
+
+    let undone = stdout(&fixture.run_ok(&["undo", "--yes"]));
+    assert!(
+        undone.contains("An earlier change (1 permission) is still in place."),
+        "{undone}"
+    );
+    let undone = stdout(&fixture.run_ok(&["undo", "--yes", "--details"]));
+    assert!(
+        undone.contains("(1 permission)\n")
+            && undone.contains("An earlier change (1 permission) has not been undone.")
+            && !undone.contains("(off)"),
+        "{undone}"
+    );
+}
+
+#[test]
+fn a_failed_verify_says_what_the_agent_can_do_again() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    let text = stdout(&fixture.run(&["verify"]));
+    assert!(
+        text.contains("Run any command on this computer")
+            && text.contains("To put them back: allowctl readonly"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("/permissions/") && text.lines().count() < 8,
+        "{text}"
+    );
+}
+
+#[test]
+fn only_the_newest_scans_are_kept() {
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    for _ in 0..13 {
+        fixture.run_ok(&["scan"]);
+    }
+    // Ten, and `latest.json`.
+    let saved = fs::read_dir(fixture.state.join("scans")).unwrap().count();
+    assert_eq!(saved, 11);
+    fixture.run_ok(&["diff"]);
+}
+
+#[test]
+fn commands_are_named_as_exactly_as_their_rules() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"allow":["Bash(npm run test:*)","Bash(git status)","Bash(git diff:*)","Bash(ls:*)"]}}"#,
+    );
+    let text = stdout(&fixture.run_ok(&["scan"]));
+    assert!(
+        text.contains("npm run test") && text.contains("git (2 commands)") && text.contains("ls"),
+        "{text}"
+    );
+}
+
+#[test]
+fn revoke_without_ids_needs_a_terminal() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_RISKY);
+    let output = fixture.run(&["revoke", "--yes"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--grant"));
+    assert!(fixture.snapshots().is_empty());
 }
 
 #[test]
@@ -350,6 +477,549 @@ fn revoke_one_grant_does_not_enforce_the_off_profile() {
 
     let verify = fixture.run(&["verify"]);
     assert_eq!(verify.status.code(), Some(0));
+}
+
+const CLAUDE_RISKY: &str = r#"{
+  "model": "sonnet",
+  "permissions": {
+    "allow": ["Bash(ls:*)", "Bash(find:*)", "Bash(nohup:*)", "WebFetch(domain:*)"],
+    "deny": ["Read(~/.ssh/**)"]
+  }
+}
+"#;
+
+/// The card's problem with this id, if it has one.
+fn card_problem(fixture: &Fixture, id: &str) -> Option<Value> {
+    let output = fixture.run_ok(&["status", "--line", "--card"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let card: Value = serde_json::from_str(text.lines().nth(1).expect("card")).unwrap();
+    card["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["id"] == id)
+        .cloned()
+}
+
+fn ask_ids(problem: &Value) -> Vec<String> {
+    problem["ask"]
+        .as_array()
+        .map(|commands| {
+            commands
+                .iter()
+                .flat_map(|command| command["ids"].as_array().unwrap())
+                .map(|id| id.as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn ask_args<'a>(ids: &'a [String], rest: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["revoke", "--ask"];
+    for id in ids {
+        args.extend(["--grant", id.as_str()]);
+    }
+    args.extend(rest);
+    args
+}
+
+#[test]
+fn ask_first_takes_the_rules_the_card_names_and_blocks_nothing() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_RISKY);
+    fixture.write_codex(&codex_demo(&fixture.project));
+    fixture.write_gemini("{}\n");
+    let claude_before = fs::read(fixture.claude_settings()).unwrap();
+    let codex_before = fs::read(fixture.codex_config()).unwrap();
+    let gemini_before = fs::read(fixture.gemini_settings()).unwrap();
+
+    let ids = ask_ids(&card_problem(&fixture, "risky-commands").expect("risky commands"));
+    assert_eq!(ids.len(), 2);
+
+    let plain = stdout(&fixture.run_ok(&ask_args(&ids, &["--dry-run"])));
+    assert!(
+        plain.contains("Claude Code will ask you before it can:")
+            && plain.contains("Run find, with any options")
+            && !plain.contains("Operation:"),
+        "{plain}"
+    );
+    let dry = stdout(&fixture.run_ok(&ask_args(&ids, &["--dry-run", "--details"])));
+    assert!(dry.contains("Policy: ask first"), "{dry}");
+    assert!(!dry.contains("deny rule"), "{dry}");
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_before);
+
+    let applied = fixture.json(&ask_args(&ids, &["--yes", "--json"]));
+    let snapshot = applied["snapshot_id"].as_str().expect("snapshot");
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(
+        claude["permissions"],
+        serde_json::json!({
+            "allow": ["Bash(ls:*)", "WebFetch(domain:*)"],
+            "deny": ["Read(~/.ssh/**)"]
+        })
+    );
+    // The other agents are left alone.
+    assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_before);
+    assert_eq!(fs::read(fixture.gemini_settings()).unwrap(), gemini_before);
+    assert!(!fixture.gemini_policy().exists());
+    assert!(card_problem(&fixture, "risky-commands").is_none());
+
+    fixture.run_ok(&["undo", "--snapshot", snapshot, "--yes"]);
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_before);
+}
+
+#[test]
+fn the_card_names_each_command_to_ask_about_and_one_can_be_chosen() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"allow":["Bash(find:*)","Bash(find . -delete)","Bash(nohup:*)","Bash(2)","Bash(frobnicate:*)","Bash(TOKEN=hunter2 run)"]}}"#,
+    );
+    let ask = card_problem(&fixture, "risky-commands").expect("risky commands")["ask"].clone();
+    let said: Vec<(&str, Option<&str>, usize)> = ask
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| {
+            (
+                command["name"].as_str().unwrap(),
+                command["why"].as_str(),
+                command["ids"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    // Two rules for one program are one command; what it can't name shows no text of the rule.
+    assert_eq!(
+        said,
+        [
+            ("find", Some("can also delete files"), 2),
+            ("nohup", Some("keeps running after the chat ends"), 1),
+            ("2", Some("not a program, so probably a leftover"), 1),
+            ("frobnicate", None, 1),
+            ("one allowctl can't name", None, 1),
+        ]
+    );
+    let nohup = vec![ask[1]["ids"][0].as_str().unwrap().to_string()];
+    fixture.run_ok(&ask_args(&nohup, &["--yes"]));
+    let left = card_problem(&fixture, "risky-commands").expect("the rest")["ask"].clone();
+    assert_eq!(left.as_array().unwrap().len(), 4);
+    assert!(!left.to_string().contains("nohup"));
+}
+
+#[test]
+fn ask_first_changes_nothing_unless_every_rule_can_ask() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_RISKY);
+    fixture.write_codex(&codex_demo(&fixture.project));
+    let before = fs::read(fixture.claude_settings()).unwrap();
+    let codex_before = fs::read(fixture.codex_config()).unwrap();
+    let mut ids = ask_ids(&card_problem(&fixture, "risky-commands").expect("risky commands"));
+
+    // One that has gone since the card was drawn.
+    ids.push("000000000000".to_string());
+    let gone = fixture.run(&ask_args(&ids, &["--yes"]));
+    assert!(!gone.status.success());
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("nothing was changed"));
+
+    // Another agent's.
+    let scan = fixture.json(&["scan", "--all", "--json"]);
+    let codex = scan["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent"] == "codex")
+        .unwrap()["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["effect"] == "allow" && rule["effective"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!fixture
+        .run(&ask_args(&[codex], &["--yes"]))
+        .status
+        .success());
+
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), before);
+    assert_eq!(fs::read(fixture.codex_config()).unwrap(), codex_before);
+    assert!(fixture.snapshots().is_empty());
+}
+
+#[test]
+fn the_card_offers_ask_first_only_where_claude_then_asks() {
+    let fixture = Fixture::new();
+    let with_mode = |mode: &str| {
+        CLAUDE_RISKY.replace(
+            "\"deny\"",
+            &format!("\"defaultMode\": \"{mode}\", \"deny\""),
+        )
+    };
+    // It decides for itself, or refuses: neither asks.
+    for mode in ["auto", "dontAsk"] {
+        fixture.write_claude(&with_mode(mode));
+        if let Some(problem) = card_problem(&fixture, "risky-commands") {
+            assert!(ask_ids(&problem).is_empty(), "{mode}");
+        }
+    }
+    fixture.write_claude(&with_mode("acceptEdits"));
+    let problem = card_problem(&fixture, "risky-commands").expect("risky commands");
+    assert_eq!(ask_ids(&problem).len(), 2);
+    // Every command at once is the same fix.
+    fixture.write_claude("{\"permissions\":{\"allow\":[\"Bash\"]}}\n");
+    let any = card_problem(&fixture, "any-command").expect("any command");
+    let ids = ask_ids(&any);
+    assert_eq!(ids.len(), 1);
+    fixture.run_ok(&ask_args(&ids, &["--yes"]));
+    assert!(card_problem(&fixture, "any-command").is_none());
+}
+
+/// The ids of Claude Code's allow rules, in the order of the settings files.
+fn claude_allow_ids(fixture: &Fixture, display: &str) -> Vec<String> {
+    let scan = fixture.json(&["scan", "--agent", "claude", "--json"]);
+    scan["agents"][0]["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| rule["pool"] == "allow" && rule["display"] == display)
+        .map(|rule| rule["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `revoke --ask` must refuse, say why, and write nothing.
+fn ask_refused(fixture: &Fixture, ids: &[String], why: &str) {
+    let before = fs::read(fixture.claude_settings()).unwrap();
+    let output = fixture.run(&ask_args(ids, &["--yes"]));
+    let error = stderr(&output);
+    assert_ne!(output.status.code(), Some(0), "{why}");
+    assert!(
+        error.contains(why) && error.contains("nothing was changed"),
+        "expected {why:?} in {error}"
+    );
+    assert!(!stdout(&output).contains("PASS"));
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), before);
+    assert!(fixture.snapshots().is_empty());
+}
+
+#[test]
+fn ask_first_refuses_when_a_broader_rule_still_allows_it() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash","Bash(rm:*)"]}}"#);
+    let narrow = claude_allow_ids(&fixture, "Bash(rm:*)");
+    let broad = claude_allow_ids(&fixture, "Bash");
+    ask_refused(&fixture, &narrow, &format!("Add --grant {}", broad[0]));
+    // The advice works.
+    let both = [narrow, broad].concat();
+    fixture.run_ok(&ask_args(&both, &["--yes"]));
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(claude["permissions"]["allow"], serde_json::json!([]));
+}
+
+#[test]
+fn ask_first_refuses_when_another_file_has_the_same_rule() {
+    let fixture = Fixture::new();
+    let rule = r#"{"permissions":{"allow":["Bash(find:*)"]}}"#;
+    fixture.write_claude(rule);
+    fs::create_dir_all(fixture.project.join(".claude")).unwrap();
+    fs::write(fixture.project.join(".claude/settings.local.json"), rule).unwrap();
+    let ids = claude_allow_ids(&fixture, "Bash(find:*)");
+    assert_eq!(ids.len(), 2);
+    for id in &ids {
+        ask_refused(&fixture, std::slice::from_ref(id), "allows it too");
+    }
+    fixture.run_ok(&ask_args(&ids, &["--yes"]));
+}
+
+#[test]
+fn ask_first_refuses_when_the_mode_or_the_sandbox_answers() {
+    let fixture = Fixture::new();
+    let settings =
+        |rule: &str, extra: &str| format!(r#"{{"permissions":{{"allow":["{rule}"]{extra}}}"#);
+    let mode = |mode: &str| format!(r#","defaultMode":"{mode}"}}"#);
+    for (rule, extra, why) in [
+        (
+            "Bash(find:*)",
+            mode("bypassPermissions"),
+            "bypassPermissions",
+        ),
+        ("Bash(find:*)", mode("auto"), "auto"),
+        ("Bash(find:*)", mode("dontAsk"), "would block"),
+        ("Bash(rm:*)", mode("acceptEdits"), "acceptEdits"),
+        ("Edit", mode("acceptEdits"), "acceptEdits"),
+        (
+            "Bash(find:*)",
+            r#"},"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}"#.to_string(),
+            "sandbox",
+        ),
+    ] {
+        fixture.write_claude(&settings(rule, &extra));
+        let ids = claude_allow_ids(&fixture, rule);
+        assert_eq!(ids.len(), 1, "{rule}");
+        ask_refused(&fixture, &ids, why);
+        // The card offers only what the command accepts.
+        if let Some(problem) = card_problem(&fixture, "risky-commands") {
+            assert!(ask_ids(&problem).is_empty(), "{rule} {why}");
+        }
+    }
+    // A sandbox asks unless told not to.
+    fixture.write_claude(&settings("Bash(find:*)", r#"},"sandbox":{"enabled":true}"#));
+    let ids = claude_allow_ids(&fixture, "Bash(find:*)");
+    fixture.run_ok(&ask_args(&ids, &["--yes"]));
+}
+
+const CLAUDE_BYPASS: &str =
+    r#"{"permissions":{"allow":["Bash"],"defaultMode":"bypassPermissions"}}"#;
+
+#[test]
+fn verify_still_checks_readonly_after_a_revoke() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash","WebFetch(domain:x.com)"]}}"#);
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    let web = claude_allow_ids(&fixture, "WebFetch(domain:x.com)");
+    let revoked = fixture.run_ok(&["revoke", "--grant", &web[0], "--yes"]);
+    // Only the grant was checked, and it says so.
+    assert!(stdout(&revoked).contains("Nothing else was checked"));
+
+    let verify = fixture.run_ok(&["verify", "--json"]);
+    let verify: Value = serde_json::from_slice(&verify.stdout).unwrap();
+    assert_eq!(verify["operations"].as_array().unwrap().len(), 2);
+    assert_eq!(verify["profile"], "readonly");
+    assert!(verify["grant_ids"].is_null());
+
+    // Both changes are watched: the grant coming back, and the lock going.
+    let locked = fs::read_to_string(fixture.claude_settings()).unwrap();
+    let mut claude: Value = serde_json::from_str(&locked).unwrap();
+    claude["permissions"]["deny"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|rule| rule != "WebFetch(domain:x.com)");
+    claude["permissions"]["allow"] = serde_json::json!(["WebFetch(domain:x.com)"]);
+    fixture.write_claude(&claude.to_string());
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+
+    fixture.write_claude(CLAUDE_BYPASS);
+    let verify = fixture.run(&["verify"]);
+    assert_eq!(verify.status.code(), Some(2));
+    let text = stdout(&verify);
+    assert!(text.contains("FAIL") && !text.contains("PASS"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_still_checks_readonly_after_a_tidy() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    fixture.write_codex(&format!(
+        "[projects.\"{}/gone\"]\ntrust_level = \"trusted\"\n",
+        escaped(&fixture.project)
+    ));
+    fixture.run_ok(&["readonly", "--yes"]);
+    let tidied = fixture.run_ok(&["tidy", "--yes"]);
+    assert!(stdout(&tidied).contains("Nothing else was checked"));
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+
+    fixture.write_claude(CLAUDE_BYPASS);
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+    assert_eq!(
+        fixture.run(&["verify", "--agent", "claude"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn verify_after_a_partial_undo_checks_what_is_left() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    fixture.run_ok(&["undo", "--yes"]);
+    let verify = fixture.json(&["verify", "--json"]);
+    assert_eq!(verify["profile"], "readonly");
+    // A repeat that found nothing to do goes with the change it relied on.
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(0));
+    fixture.run_ok(&["undo", "--yes"]);
+    let gone = fixture.run(&["verify"]);
+    assert_eq!(gone.status.code(), Some(2));
+    assert!(stdout(&gone).contains("FAIL"));
+}
+
+#[test]
+fn a_later_profile_replaces_an_earlier_one_for_its_agents_only() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash"]}}"#);
+    fixture.write_codex(CODEX_OPEN);
+    fixture.write_gemini("{}\n");
+    fixture.run(&["off", "--yes"]);
+    // This rewrites Gemini's policy, which `off` would call a failure.
+    fixture.run(&["readonly", "--agent", "gemini", "--yes"]);
+    let failures = |agent: &str| {
+        let output = fixture.run(&["verify", "--agent", agent, "--json"]);
+        let verify: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (
+            verify["profile"].as_str().unwrap().to_string(),
+            verify["control_failures"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(failures("gemini"), ("readonly".to_string(), 0));
+    assert_eq!(failures("codex"), ("off".to_string(), 0));
+    // Codex is still held to `off`.
+    fixture.write_codex(CODEX_OPEN);
+    assert!(failures("codex").1 > 0);
+    assert_eq!(failures("gemini").1, 0);
+    assert_eq!(fixture.run(&["verify"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_damaged_receipt_stops_verify_instead_of_hiding_a_restriction() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash","WebFetch(domain:x.com)"]}}"#);
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    let receipt = fs::read_dir(fixture.state.join("applied"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().unwrap() != "latest.json")
+        .unwrap();
+    let web = claude_allow_ids(&fixture, "WebFetch(domain:x.com)");
+    fixture.run_ok(&["revoke", "--grant", &web[0], "--yes"]);
+    fs::write(receipt, "{").unwrap();
+    let verify = fixture.run(&["verify"]);
+    assert_ne!(verify.status.code(), Some(0));
+    assert!(!stdout(&verify).contains("PASS"));
+}
+
+#[test]
+fn a_gemini_profile_after_a_revoke_leaves_nothing_failing() {
+    let fixture = Fixture::new();
+    fixture.write_gemini(r#"{"mcpServers":{"demo":{"command":"demo","trust":true}}}"#);
+    let scan = fixture.json(&["scan", "--agent", "gemini", "--json"]);
+    let id = scan["agents"][0]["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["pool"] == "mcp_server")
+        .expect("server")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fixture.run(&["revoke", "--grant", &id, "--yes"]);
+    fixture.run(&["readonly", "--agent", "gemini", "--yes"]);
+    let output = fixture.run(&["verify", "--json"]);
+    let verify: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(verify["control_failures"], 0, "{verify}");
+}
+
+#[test]
+fn revoking_one_trusted_folder_leaves_the_others_trusted() {
+    let fixture = Fixture::new();
+    fixture.write_codex(
+        "[projects.\"/one\"]\ntrust_level = \"trusted\"\n\n[projects.\"/two\"]\ntrust_level = \"trusted\"\n",
+    );
+    let scan = fixture.json(&["scan", "--agent", "codex", "--json"]);
+    let ids: Vec<&str> = scan["agents"][0]["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| rule["pool"] == "trust_level")
+        .map(|rule| rule["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    fixture.run(&["revoke", "--grant", ids[0], "--yes"]);
+    let codex = fs::read_to_string(fixture.codex_config()).unwrap();
+    assert_eq!(codex.matches("\"trusted\"").count(), 1, "{codex}");
+    assert_eq!(codex.matches("\"untrusted\"").count(), 1, "{codex}");
+}
+
+#[cfg(unix)]
+#[test]
+fn tidy_forgets_only_the_folders_that_are_gone_and_undo_brings_them_back() {
+    let fixture = Fixture::new();
+    let here = escaped(&fixture.project);
+    fixture.write_claude(CLAUDE_RISKY);
+    fixture.write_codex(&format!(
+        r#"# my settings
+model = "gpt-test"
+
+[projects."{here}"]
+trust_level = "trusted"
+
+[projects."{here}/gone-1"]
+trust_level = "trusted"
+
+[projects."/Volumes/unplugged/x"]
+trust_level = "trusted"
+
+# keep this note
+[projects."{here}/gone-2"]
+trust_level = "trusted"
+
+[projects."{here}/gone-3"]
+trust_level = "trusted"
+other = 1
+
+[mcp_servers.demo]
+command = "demo" # inline
+"#
+    ));
+    let before = fs::read_to_string(fixture.codex_config()).unwrap();
+    let claude_before = fs::read(fixture.claude_settings()).unwrap();
+    let problem = card_problem(&fixture, "gone-folders").expect("gone");
+    assert_eq!(problem["tidy"], true);
+
+    let plain = stdout(&fixture.run_ok(&["tidy", "--dry-run"]));
+    assert!(
+        plain.contains("stop trusting 3 folders that no longer exist") && plain.contains("/gone-2"),
+        "{plain}"
+    );
+    let dry = stdout(&fixture.run_ok(&["tidy", "--dry-run", "--details"]));
+    assert!(
+        dry.contains("Policy: tidy") && dry.contains("stop trusting 3 folder(s)"),
+        "{dry}"
+    );
+    assert!(!fixture.run(&["tidy"]).status.success());
+    assert_eq!(fs::read_to_string(fixture.codex_config()).unwrap(), before);
+
+    let applied = fixture.json(&["tidy", "--yes", "--json"]);
+    assert_eq!(applied["grant_ids"].as_array().unwrap().len(), 3);
+    let after = format!(
+        r#"# my settings
+model = "gpt-test"
+
+[projects."{here}"]
+trust_level = "trusted"
+
+[projects."/Volumes/unplugged/x"]
+trust_level = "trusted"
+
+# keep this note
+[projects."{here}/gone-2"]
+
+[projects."{here}/gone-3"]
+other = 1
+
+[mcp_servers.demo]
+command = "demo" # inline
+"#
+    );
+    assert_eq!(fs::read_to_string(fixture.codex_config()).unwrap(), after);
+    assert_eq!(fs::read(fixture.claude_settings()).unwrap(), claude_before);
+    assert!(card_problem(&fixture, "gone-folders").is_none());
+
+    // Again: nothing to do, and no snapshot for it.
+    let again = fixture.json(&["tidy", "--yes", "--json"]);
+    assert!(again["snapshot_id"].is_null());
+    assert_eq!(fixture.snapshots().len(), 1);
+
+    fixture.run_ok(&[
+        "undo",
+        "--snapshot",
+        applied["snapshot_id"].as_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(fs::read_to_string(fixture.codex_config()).unwrap(), before);
 }
 
 #[test]
@@ -1206,6 +1876,7 @@ fn restore_with_a_damaged_snapshot_file_writes_nothing() {
     let mut stored: Vec<PathBuf> = fs::read_dir(snapshot.join("files"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "bin"))
         .collect();
     stored.sort();
     let last = stored.last().unwrap();
@@ -1286,6 +1957,7 @@ fn credentials_in_rules_never_reach_output_or_allowctl_state() {
         .to_string();
     for args in [
         &["revoke", "--grant", id.as_str(), "--dry-run"][..],
+        &["revoke", "--grant", id.as_str(), "--dry-run", "--details"],
         &["revoke", "--grant", id.as_str(), "--yes", "--json"],
         &["verify", "--json"],
     ] {
@@ -2120,16 +2792,19 @@ fn restoring_the_first_snapshot_skips_later_ones_but_keeps_manual_edits() {
         let restore = fixture.run(&["restore", "--snapshot", &snapshot, "--yes"]);
         let after = fs::read_to_string(fixture.claude_settings()).unwrap();
         if manual_edit {
-            assert_eq!(restore.status.code(), Some(1));
-            assert!(stderr(&restore).contains("configuration conflict"));
-            assert_eq!(after, before);
+            assert!(stdout(&restore).contains("were kept"));
+            assert_ne!(after, before);
+            let after: Value = serde_json::from_str(&after).unwrap();
+            let mut expected: Value = serde_json::from_str(CLAUDE_DEMO).unwrap();
+            expected["model"] = Value::from("my-edit");
+            assert_eq!(after, expected);
         } else {
             assert!(restore.status.success(), "{}", stderr(&restore));
             assert_eq!(after, CLAUDE_DEMO);
-            // The later `off` was undone along with it.
-            let again = fixture.run(&["restore", "--yes"]);
-            assert!(stderr(&again).contains("nothing left to undo"));
         }
+        // The later `off` was undone along with it.
+        let again = fixture.run(&["restore", "--yes"]);
+        assert!(stderr(&again).contains("nothing left to undo"));
     }
 }
 

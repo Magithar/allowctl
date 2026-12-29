@@ -83,6 +83,62 @@ fn command_summary(command: &str) -> String {
     }
 }
 
+/// Programs whose first words name a subcommand, never a secret.
+const SUBCOMMANDS: &[&str] = &[
+    "brew", "bun", "cargo", "deno", "docker", "gh", "git", "go", "kubectl", "make", "npm", "pip",
+    "pip3", "pnpm", "uv", "yarn",
+];
+
+/// A shell rule by its program and subcommand, such as `npm run test`. `…` stands
+/// for anything else it says, as in `git commit …`; `None` if it can't be named.
+pub fn command_name(specifier: &str) -> Option<String> {
+    let command = specifier.trim_end_matches('*').trim_end();
+    let command = command.strip_suffix(':').unwrap_or(command);
+    let mut words = command.split_whitespace();
+    let program = words.next()?.rsplit('/').next()?;
+    if !is_identifier(program) || !looks_safe(program) {
+        return None;
+    }
+    let mut name = program.to_string();
+    let mut rest = words.peekable();
+    if SUBCOMMANDS.contains(&program) {
+        for _ in 0..2 {
+            let Some(word) = rest.next_if(|word| is_subcommand(word)) else {
+                break;
+            };
+            name = format!("{name} {word}");
+        }
+    }
+    if rest.peek().is_some() {
+        name = format!("{name} {ELLIPSIS}");
+    }
+    Some(name)
+}
+
+fn is_subcommand(word: &str) -> bool {
+    word.len() <= 20
+        && word.starts_with(|first: char| first.is_ascii_lowercase())
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || matches!(ch, '-' | ':'))
+        && looks_safe(word)
+}
+
+/// A path with only the parts hidden that could be a credential.
+pub fn path(value: &str) -> String {
+    value
+        .split('/')
+        .map(|part| {
+            if part.is_empty() {
+                String::new()
+            } else {
+                text(part)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn is_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -129,6 +185,28 @@ fn looks_safe(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_are_named_without_their_arguments() {
+        for (rule, name) in [
+            ("npm run test:*", "npm run test"),
+            ("npm run test:unit *", "npm run test:unit"),
+            ("git status", "git status"),
+            ("git:*", "git"),
+            ("git commit -m hunter2", "git commit …"),
+            ("npm config set registry x", "npm config set …"),
+            ("npm run abc123", "npm run …"),
+            ("mysql -phunter", "mysql …"),
+            ("mysql hunter", "mysql …"),
+        ] {
+            assert_eq!(command_name(rule).as_deref(), Some(name), "{rule}");
+        }
+        assert_eq!(command_name("2>&1 ls"), None);
+        assert_eq!(
+            path("/Users/me/0123456789abcdef0123/app"),
+            "/Users/me/…/app"
+        );
+    }
 
     #[test]
     fn shell_rules_show_only_the_program() {

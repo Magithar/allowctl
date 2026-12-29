@@ -36,7 +36,7 @@
 | Concurrent edit overwritten during apply | Every target is re-hashed against the plan immediately before writing; mismatch aborts before any write. |
 | Partial write leaves broken config | Temp file + `fsync` + atomic rename; rollback of all attempted files on failure. |
 | Crash after some writes | The snapshot is written before the edits and the receipt after them; restore can recover exact bytes. |
-| Restore clobbers unrelated edits | The current hash must equal the snapshot or a state allowctl itself wrote since; otherwise conflict unless `--force`. |
+| Restore clobbers unrelated edits | The current hash must equal the snapshot or a state allowctl itself wrote since; otherwise only the settings allowctl wrote are taken back and newer edits stay, or it is a conflict unless `--force`. |
 | Path traversal via `--snapshot` | Snapshot ids and stored filenames must be single components; manifests must match the requested id. Target paths inside a manifest are not yet checked against the original files; tampering with one needs a same-user attacker. |
 | Symlink attack during edit/restore | Symlinked targets are refused; writes replace rather than follow links. |
 | Snapshot tampering | Snapshot file hashes are verified before restore. |

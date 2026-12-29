@@ -59,7 +59,7 @@ One line, never shortened, for a status bar or dashboard, for example
 ability come first, and `5 unchecked` counts unsupported agents. It leaves out plugins, trusted Codex projects, and most read
 access, and does not save the scan. It names no servers unless asked: `--names` prints
 `2 MCP (docs, github)`. `--card` adds a second line of JSON for a dashboard: its
-`problems`, each with a `level` (`high`, `review`, `tidy`) and a `fix`, then the facts per agent. It names
+`problems`, each with a `level` (`high`, `review`, `tidy`) and a `fix`, and, where `revoke --ask` fixes it, `ask`: each command's `name`, `why` it is a risk, and grant `ids`; then the facts per agent. It names
 commands, websites, and servers, never a full command or a path. For an audit, use `scan`.
 
 ### `allowctl mcp [--agent <id>] [--json]`
@@ -93,13 +93,15 @@ changes to the agents in `not_compared`. To compare every agent, run
 
 ### `allowctl verify [--agent <id>] [--json]`
 
-Re-evaluates the checks saved by the last operation for the agents that operation
-targeted. A grant-targeted operation only checks those grants, so unrelated
+Checks every operation that was not undone, for the agents each one targeted. A later
+`off` or `readonly` replaces an earlier one for the same agent. A grant-targeted
+operation only checks those grants, so if there is no profile in force, unrelated
 permissions are not reported as violations.
 
 | JSON field | Meaning |
 | --- | --- |
-| `operation_id`, `profile`, `grant_ids` | The operation being verified. |
+| `operation_id`, `profile`, `grant_ids` | The newest profile in force, or else the newest operation. `grant_ids` is null for a profile; if it is set, only selected grants were checked. |
+| `operations[]` | Every operation that was checked, newest first. |
 | `snapshot_id` | Snapshot created before the operation. |
 | `passed` | All checks passed and no residual access remains. |
 | `control_failures` | Checks allowctl can control that failed. |
@@ -138,11 +140,23 @@ Preserves reads and network access while denying shell, writes, edits, delegatio
 MCP, and sandbox escalation. Codex project trust and additional read roots are
 preserved.
 
-### `allowctl revoke --grant <id> [--grant <id> ...] [--dry-run] [--yes]`
+### `allowctl revoke --grant <id> [--grant <id> ...] [--ask] [--dry-run] [--yes]`
 
-Revokes only the named grants. IDs come from a fresh scan or MCP inventory. `revoke`
+Revokes only the named grants. Without `--grant` it asks a person to pick from a list, which
+needs a terminal, so always pass IDs. IDs come from a fresh scan or MCP inventory. `revoke`
 does not enforce a profile, so new grants created later are unaffected. It cannot be
 combined with `--all` or `--agent`.
+
+The removed rule is also denied, so the agent can't use it at all. With `--ask`, nothing
+is denied and Claude Code asks before each use. `--ask` works on Claude Code's allow rules
+only, and changes nothing unless every grant named can be set to ask. It refuses when
+Claude Code would still not ask: another allow rule covers the command, the permission
+mode or a sandbox set to allow commands answers for the user, or the mode is `dontAsk`.
+
+### `allowctl tidy [--dry-run] [--yes]`
+
+Drops Codex's trust in folders that no longer exist, and nothing else. A folder on a disk
+that may only be unplugged is kept. It takes a snapshot, so `undo` brings them back.
 
 ### Plan JSON
 
@@ -178,14 +192,17 @@ time. Always pass the snapshot ID returned by the apply operation you are undoin
 the ID is unknown, do not run `restore`; inspect the operation output or ask the user.
 `allowctl undo` is the same command.
 
-Restore refuses to overwrite files that changed after the apply unless `--force`
-is passed. `--force` can discard unrelated edits and must be an explicit user choice.
+In a file that changed after the apply, restore takes back only allowctl's own settings
+and keeps the other edits. If it can't tell them apart, it refuses unless `--force` is
+passed. `--force` can discard unrelated edits and must be an explicit user choice.
 
 | JSON field | Meaning |
 | --- | --- |
 | `restore_id` | Identifier for this restore. |
 | `snapshot_id`, `source_operation_id`, `profile` | The snapshot restored and the operation that created it. |
 | `forced` | Whether `--force` was used. |
+| `newer_edits_kept_in[]` | Files edited since the apply, with those edits kept. |
+| `settings_left_at_newer_value[]` | Settings changed since, so not put back. Tell the user. |
 | `remaining_snapshot_id` | The next snapshot that can be undone, or `null`. |
 | `files[]` | `path`, `before_hash`, `after_hash`. |
 

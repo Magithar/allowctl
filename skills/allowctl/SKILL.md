@@ -81,7 +81,7 @@ needed to identify a grant.
 | User intent | Action |
 | --- | --- |
 | Understand current access | Stop after Phase 1. |
-| Remove specific grants | `revoke --grant <id>` with fresh IDs from a scan. |
+| Remove specific grants | `revoke --grant <id>` with fresh IDs from a scan. It blocks them; add `--ask` for Claude Code to ask first instead. If it refuses, tell the user what still allows the command. |
 | Deny shell, writes, delegation, MCP, and network | `off`. |
 | Keep reads and network, deny the rest | `readonly`. |
 | Undo an applied change | `restore` to the snapshot recorded by that change. |
@@ -130,7 +130,8 @@ before applying, do not retry with broader flags.
 allowctl verify --json
 ```
 
-`verify` targets the agents from the last operation. Exit code `2` means the policy
+`verify` checks every change that was not undone. If `grant_ids` is set, only selected
+grants were checked, so do not call the agent restricted. Exit code `2` means the policy
 is not fully verified: inspect `control_failures` and `residual` instead of treating
 the command as infrastructure failure.
 

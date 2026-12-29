@@ -324,16 +324,25 @@ fn the_first_snapshot_restores_past_later_operations_without_receipts() {
 }
 
 #[test]
-fn an_edit_after_a_stopped_operation_is_still_a_conflict() {
+fn an_edit_after_a_stopped_operation_is_kept_or_a_conflict() {
     let fixture = Fixture::new();
     apply_profile(&fixture, Profile::ReadOnly);
     forget_receipts(&fixture);
-    fs::write(fixture.claude(), r#"{"model":"mine"}"#).unwrap();
+    fs::write(fixture.claude(), "{ not json").unwrap();
     let edited = read(&fixture.claude());
 
     let error = allowctl_policy::restore(&fixture.ctx, &fixture.store, None, false).unwrap_err();
     assert!(matches!(error, Error::Conflict { .. }), "{error}");
     assert_eq!(read(&fixture.claude()), edited);
+
+    fs::write(fixture.claude(), r#"{"model":"mine"}"#).unwrap();
+    let outcome = allowctl_policy::restore(&fixture.ctx, &fixture.store, None, false).unwrap();
+    assert_eq!(outcome.merged, [fixture.claude()]);
+    let text = String::from_utf8(read(&fixture.claude())).unwrap();
+    assert!(
+        text.contains("mine") && text.contains("\"Bash\"") && !text.contains("deny"),
+        "{text}"
+    );
 }
 
 #[test]

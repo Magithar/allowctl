@@ -101,12 +101,15 @@ Snapshots are immutable inputs to restore. Restore verifies the snapshot file ha
 ## Verify flow
 
 ```
-latest AppliedReceipt
-  → re-evaluate every saved Check
-  → rescan, then keep only the agents the receipt targeted
-  → enforce profile violations (or only selected grants)
+every AppliedReceipt not undone, newest first (all undone: the latest one)
+  → give each agent its newest profile; keep every selected-grant receipt
+  → re-evaluate their saved Checks
+  → rescan, then keep only the agents they targeted
+  → enforce profile violations and selected grants
   → VerifyReport
 ```
+
+A receipt that cannot be read is an error, because skipping it could hide a missing restriction. An apply verifies only its own receipt.
 
 Checks are independent of the adapter that created them: JSON pointers and TOML paths are evaluated directly against the current files. The rescan catches newly introduced or out-of-scope grants.
 
@@ -123,20 +126,22 @@ Checks are independent of the adapter that created them: JSON pointers and TOML 
 snapshot (default: the latest one not yet restored)
   → verify every stored file against its recorded hash
   → compare each current hash to the snapshot and to the states allowctl wrote since
-  → anything else is a conflict: stop, unless --force
+  → a file edited since: merge (below); if that fails it is a conflict: stop, unless --force
   → write snapshot bytes / remove files that did not exist
   → write RestoreReceipt
 ```
 
 Accepting any state allowctl itself wrote lets repeated `restore` calls unwind a chain such as `readonly` followed by `off`. `undo` is an alias of `restore`.
 
-Restoring does not delete the apply receipt. Running `verify` afterwards therefore reports that the last applied policy is no longer in effect.
+A snapshot holds each file as it was and as allowctl wrote it. For a file edited since, the merge works on settings, not lines: whatever still has the value allowctl wrote goes back, whatever was edited stays, and lists keep items added since. Later changes by allowctl are taken back first, newest to oldest. A setting that both changed keeps the newer value and is reported. TOML and JSON with comments are edited in place.
+
+Restoring does not delete the apply receipt. `verify` leaves out changes that were undone. Once all of them are, it reports that the last applied policy is no longer in effect.
 
 ## State layout
 
 ```
 $ALLOWCTL_HOME/
-  scans/            <scan-id>.json, latest.json
+  scans/            <scan-id>.json (the newest ten), latest.json
   snapshots/        <snap-id>/manifest.json, files/000.bin, ...
   applied/          <op-id>.json, latest.json
   restores/         <restore-id>.json
@@ -182,7 +187,7 @@ Gemini user and project settings are read for effective tool core, approval mode
 | `scan` | Read-only report of current permissions. |
 | `preview` | Builds a plan and returns its `plan_id` and `what_will_change`. |
 | `restrict` | Applies `off` or `readonly` only if the plan still matches `plan_id` and `what_will_change` is repeated exactly. |
-| `verify` | Re-checks the last applied operation. |
+| `verify` | Re-checks every change that was not undone. |
 
 There is no restore tool, and a plan that would drop allowctl's own Gemini denials is refused. The approval prompt for `restrict` belongs to the agent, so allowctl cannot prove that a person answered it.
 

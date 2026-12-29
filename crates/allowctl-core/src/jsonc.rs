@@ -111,6 +111,46 @@ pub fn set_key(text: &str, key: &str, value: &Value) -> Option<String> {
     ))
 }
 
+/// Removes one top-level key, leaving comments and every other key as they were.
+/// `None` if it is not there.
+pub fn remove_key(text: &str, key: &str) -> Option<String> {
+    parse(text).ok()?.get(key)?;
+    let clean = plain(text);
+    let (value, end) = value_span(&clean, key)?;
+    let start = clean[..value].trim_end().strip_suffix(':')?.trim_end();
+    // Back over the name: its opening quote is the first one that closes here.
+    let start = clean[..start.len()]
+        .match_indices('"')
+        .map(|(index, _)| index)
+        .find(|index| {
+            string_end(clean.as_bytes(), *index) == start.len()
+                && serde_json::from_str::<String>(&clean[*index..start.len()])
+                    .is_ok_and(|name| name == key)
+        })?;
+    let commented = blank_comments(text);
+    let rest = &commented[end..];
+    let mut out = text.to_string();
+    if rest.trim_start().starts_with(',') {
+        let comma = end + rest.len() - rest.trim_start().len();
+        out.replace_range(comma..=comma, "");
+        out.replace_range(start..end, "");
+    } else {
+        out.replace_range(start..end, "");
+        // It was the last one, so the comma before it goes too.
+        let before = commented[..start].trim_end();
+        if before.ends_with(',') {
+            out.replace_range(before.len() - 1..before.len(), "");
+        }
+    }
+    // A line that held nothing else goes with it.
+    let line = out[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = out[start..].find('\n').map(|index| start + index + 1);
+    if let Some(line_end) = line_end.filter(|end| line > 0 && out[line..*end].trim().is_empty()) {
+        out.replace_range(line..line_end, "");
+    }
+    Some(out)
+}
+
 /// Where the value of a top-level `key` lies. The last one wins, as in parsing.
 fn value_span(clean: &str, key: &str) -> Option<(usize, usize)> {
     let bytes = clean.as_bytes();

@@ -384,7 +384,9 @@ fn scan_codex(ctx: &DiscoveryContext) -> Result<AgentScan> {
                         "trust_level",
                         "trust_level",
                         Some(project.clone()),
-                        trust,
+                        // The id comes from this, so it names the folder:
+                        // "trusted" would give every folder the same one.
+                        project,
                         source.path.clone(),
                         source.scope,
                         source.mutable,
@@ -1440,6 +1442,27 @@ fn plan_codex(
                     ));
                 }
             }
+        } else if matches!(selection, Selection::Forget(_)) {
+            let mut folders = Vec::new();
+            for rule in &selected {
+                if rule.pool == "trust_level" && rule.source_path == item.source.path {
+                    if let Some(project) = &rule.specifier {
+                        if forget_project(&mut item.doc, project) {
+                            folders.push(Needle::new(project, redact::text(project)));
+                        }
+                    }
+                }
+            }
+            if !folders.is_empty() {
+                summary.push(format!(
+                    "stop trusting {} folder(s) that are gone",
+                    folders.len()
+                ));
+                checks.push(Check::CodexFoldersNotTrusted {
+                    path: item.source.path.clone(),
+                    folders,
+                });
+            }
         } else {
             for rule in &selected {
                 if rule.source_path != item.source.path {
@@ -1701,6 +1724,31 @@ fn untrust_projects(doc: &mut DocumentMut) -> Result<Vec<String>> {
         }
     }
     Ok(changed)
+}
+
+/// Drop a folder's trust. Its whole entry goes, unless it holds something else:
+/// another setting, or a comment a person wrote above it.
+fn forget_project(doc: &mut DocumentMut, project: &str) -> bool {
+    let Some(projects) = doc.get_mut("projects").and_then(Item::as_table_like_mut) else {
+        return false;
+    };
+    let Some(entry) = projects.get_mut(project) else {
+        return false;
+    };
+    let commented = entry.as_table().is_some_and(|table| {
+        table
+            .decor()
+            .prefix()
+            .and_then(|prefix| prefix.as_str())
+            .is_none_or(|prefix| prefix.contains('#'))
+    });
+    let Some(table) = entry.as_table_like_mut() else {
+        return false;
+    };
+    if table.len() > 1 || commented {
+        return table.remove("trust_level").is_some();
+    }
+    table.contains_key("trust_level") && projects.remove(project).is_some()
 }
 
 fn set_project_trust(doc: &mut DocumentMut, project: &str, expected: &str) -> Result<bool> {
