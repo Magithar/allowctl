@@ -72,7 +72,7 @@ allowctl
 Type 1 or 2, or press Enter to change nothing:
 ```
 
-It then shows exactly what would change. Type `y` to go ahead, or press Enter to leave everything as it is. If Claude Code has no risky commands that it could ask about, `allowctl` offers only read-only.
+It then shows exactly what would change. Type `y` to go ahead, or press Enter to leave everything as it is. If there is a risky command Claude Code can't be told to ask about, `allowctl` says why. If there is none it could ask about, it offers only read-only.
 
 **3. Start a new chat in your agent.** Chats that are already open keep their old permissions. (OpenCode 2 applies the change right away.)
 
@@ -241,8 +241,8 @@ npx allowctl scan --all
 **Without Node.js, on macOS or Linux:** paste this in a terminal. It downloads allowctl from [GitHub Releases](https://github.com/Magithar/allowctl/releases), checks the file, and asks for your password to put it in `/usr/local/bin`:
 
 ```sh
-file="allowctl-v0.2.0-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
-url="https://github.com/Magithar/allowctl/releases/download/v0.2.0"
+file="allowctl-v0.2.1-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
+url="https://github.com/Magithar/allowctl/releases/download/v0.2.1"
 curl -fsSLO "$url/$file.tar.gz" &&
   curl -fsSL "$url/SHA256SUMS" | grep "$file" | shasum -a 256 -c &&
   tar -xzf "$file.tar.gz" &&

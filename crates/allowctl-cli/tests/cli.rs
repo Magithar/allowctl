@@ -679,6 +679,61 @@ fn the_card_offers_ask_first_only_where_claude_then_asks() {
     assert!(card_problem(&fixture, "any-command").is_none());
 }
 
+/// `acceptEdits` runs `rm` whatever the rules say. That must not hide the
+/// commands Claude Code can still be told to ask about.
+#[test]
+fn one_command_that_cannot_ask_does_not_hide_the_others() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"defaultMode":"acceptEdits","allow":["Bash(rm:*)","Bash(curl:*)","Bash(git push:*)"]}}"#,
+    );
+    let ask = card_problem(&fixture, "risky-commands").expect("risky commands");
+    assert_eq!(ask["detail"], "curl and git", "{ask}");
+    let ids = ask_ids(&ask);
+    assert_eq!(ids.len(), 2);
+    // The other is a problem of its own, so fixing the first doesn't hide it.
+    let left = card_problem(&fixture, "always-allowed-commands").expect("rm");
+    assert_eq!(left["detail"], "rm");
+    assert!(left["text"].as_str().unwrap().contains("accepts edits"));
+    assert!(left["fix"].as_str().unwrap().contains("defaultMode"));
+    assert!(left["ask"].is_null(), "{left}");
+
+    // The command takes what the card offers.
+    fixture.run_ok(&ask_args(&ids, &["--yes"]));
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    assert_eq!(
+        claude["permissions"]["allow"],
+        serde_json::json!(["Bash(rm:*)"])
+    );
+    assert!(card_problem(&fixture, "always-allowed-commands").is_none());
+    let rest = card_problem(&fixture, "risky-commands").expect("rm");
+    assert!(
+        rest["detail"] == "rm" && ask_ids(&rest).is_empty(),
+        "{rest}"
+    );
+}
+
+/// Asking about part of "any command" would not fix it.
+#[test]
+fn any_command_offers_ask_first_only_for_all_of_it() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"defaultMode":"acceptEdits","allow":["Bash","Bash(rm:*)"]}}"#,
+    );
+    let any = card_problem(&fixture, "any-command").expect("any command");
+    assert!(ask_ids(&any).is_empty(), "{any}");
+}
+
+#[test]
+fn verify_before_any_change_says_there_is_nothing_to_check() {
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    let output = fixture.run(&["verify"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("nothing to check yet"));
+}
+
 /// The ids of Claude Code's allow rules, in the order of the settings files.
 fn claude_allow_ids(fixture: &Fixture, display: &str) -> Vec<String> {
     let scan = fixture.json(&["scan", "--agent", "claude", "--json"]);

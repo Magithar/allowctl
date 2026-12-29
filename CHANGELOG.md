@@ -4,6 +4,19 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
+### Fixed
+
+- "Ask me first" is offered again when Claude Code accepts edits and `rm`, `mv`, or a similar command is always allowed. That mode allows those whatever the rules say, and one of them hid the offer for every other command. Now `allowctl` offers the ones Claude Code can ask about and says why the rest are left out. `revoke` does the same.
+- `revoke` says so when an agent's mode lets it do anything, because the list then isn't all it can do.
+- `verify` before any change says there is nothing to check yet.
+
+### Changed
+
+- On the card, risky commands that asking can't fix are a problem of their own, `always-allowed-commands`, when others can be fixed.
+- `--help` mentions asking first.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
@@ -84,7 +97,8 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - State, snapshots, and receipts are owner-only (`0700` directories, `0600` files). Symlinked configuration is never modified.
 - No network access, login, API key, or telemetry.
 
-[Unreleased]: https://github.com/Magithar/allowctl/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Magithar/allowctl/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Magithar/allowctl/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Magithar/allowctl/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Magithar/allowctl/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Magithar/allowctl/releases/tag/v0.1.0

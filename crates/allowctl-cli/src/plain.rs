@@ -488,6 +488,16 @@ pub(crate) fn is_risky(rule: &PermissionRule) -> bool {
     is_high(rule.risk.level) && !crate::card::is_script(rule)
 }
 
+/// Agents whose mode lets them do anything, so that a list of rules is not all
+/// they can do.
+pub fn skips_prompts(report: &ScanReport) -> Vec<&'static str> {
+    report
+        .installed_agents()
+        .filter(|scan| matches!(mode_ability(scan), Some((_, RiskLevel::Critical))))
+        .map(|scan| short_name(scan.agent))
+        .collect()
+}
+
 fn mode_ability(scan: &AgentScan) -> Option<(&'static str, RiskLevel)> {
     let key = match scan.agent {
         AgentId::ClaudeCode => "defaultMode",

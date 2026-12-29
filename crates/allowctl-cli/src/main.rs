@@ -45,9 +45,10 @@ use output::{
 #[command(
     name = "allowctl",
     version,
-    about = "See what your AI coding agents can do, and make them read-only",
+    about = "See what your AI coding agents can do, and make them ask first or read-only",
     after_help = "Run allowctl on its own to get started.",
-    long_about = "See what your AI coding agents can do without asking you, and make them read-only. \
+    long_about = "See what your AI coding agents can do without asking you, and make them ask first or \
+read-only. \
 allowctl shows each change first and can undo it. It edits settings files only: it does not sign \
 you out, stop running sessions, or act as a sandbox."
 )]
@@ -599,8 +600,15 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
         print_next(&report);
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some((names, ids)) = worth_asking(&report) {
-        return match choose(&names)? {
+    if let Some(card::WorthAsking { names, ids, except }) = worth_asking(&report) {
+        if ids.is_empty() {
+            if let Some(except) = except {
+                say!("{}\n", output::safe(&except));
+            }
+            say!("Want them to look but not touch? allowctl can make them read-only until you undo it.\n");
+            return apply_prepared(ctx, store, &prepared, false, false, view);
+        }
+        return match choose(&names, except.as_deref())? {
             Choice::Nothing => {
                 println!("Nothing was changed.");
                 Ok(ExitCode::SUCCESS)
@@ -617,17 +625,17 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
     apply_prepared(ctx, store, &prepared, false, false, view)
 }
 
-/// The risky commands Claude Code can be told to ask about, and their rules' ids.
-fn worth_asking(report: &ScanReport) -> Option<(Vec<String>, Vec<String>)> {
+/// The risky commands Claude Code can be told to ask about.
+fn worth_asking(report: &ScanReport) -> Option<card::WorthAsking> {
     report
         .installed_agents()
+        .find(|scan| scan.agent == AgentId::ClaudeCode)
         .map(card::worth_asking)
-        .find(|(_, ids)| !ids.is_empty())
 }
 
 /// What to run next. Asking first comes before read-only: the agent stays useful.
 fn print_next(report: &ScanReport) {
-    if worth_asking(report).is_some() {
+    if worth_asking(report).is_some_and(|offer| !offer.ids.is_empty()) {
         say!("To pick what Claude Code must ask you about first: allowctl revoke");
     }
     say!("To make your agents read-only: allowctl readonly");
@@ -639,12 +647,15 @@ enum Choice {
     Nothing,
 }
 
-fn choose(names: &[String]) -> Result<Choice> {
+fn choose(names: &[String], except: Option<&str>) -> Result<Choice> {
     say!("What do you want to do?\n");
     say!(
         "  1. Ask me first. Claude Code asks before each risky command: {}. The rest stays as it is.",
         output::safe(&plain::list(names))
     );
+    if let Some(except) = except {
+        say!("     {}", output::safe(except));
+    }
     say!("  2. Read-only. Your agents can look but not touch, until you undo it.\n");
     loop {
         let line = prompt("Type 1 or 2, or press Enter to change nothing:")?;
@@ -837,6 +848,13 @@ fn pick(ctx: &DiscoveryContext, ask: bool, view: View) -> Result<Option<(Vec<Str
                 .all(|rule| rule.agent == AgentId::ClaudeCode && rule.pool == "allow")
         })
         .collect();
+    let free = plain::skips_prompts(&report);
+    if !free.is_empty() {
+        say!(
+            "{} can do anything without asking, because of its mode, not only what is listed here. To stop that: allowctl readonly\n",
+            plain::and(&free)
+        );
+    }
     if choices.is_empty() {
         say!("There is no permission here that allowctl can take away.");
         return Ok(None);
@@ -891,9 +909,6 @@ fn pick(ctx: &DiscoveryContext, ask: bool, view: View) -> Result<Option<(Vec<Str
         .flat_map(|place| choices[*place].1.iter().copied())
         .collect();
     let ids: Vec<String> = rules.iter().map(|rule| rule.id.clone()).collect();
-    if ask {
-        return Ok(Some((ids, true)));
-    }
     if !rules
         .iter()
         .all(|rule| rule.agent == AgentId::ClaudeCode && rule.pool == "allow")
@@ -910,16 +925,36 @@ fn pick(ctx: &DiscoveryContext, ask: bool, view: View) -> Result<Option<(Vec<Str
         .agents
         .iter()
         .find(|scan| scan.agent == AgentId::ClaudeCode);
-    if let Some(reason) =
-        claude.and_then(|scan| allowctl_policy::why_claude_would_not_ask(scan, &ids))
-    {
-        say!("Claude Code can only be blocked from this, not told to ask. {reason}.\n");
+    let can_ask = claude.map_or_else(Vec::new, |scan| {
+        allowctl_policy::claude_would_ask(scan, &ids)
+    });
+    if can_ask.is_empty() && !ask {
+        if let Some(reason) =
+            claude.and_then(|scan| allowctl_policy::why_claude_would_not_ask(scan, &ids))
+        {
+            say!("Claude Code can only be blocked from this, not told to ask. {reason}.\n");
+        }
         return Ok(Some((ids, false)));
+    }
+    if can_ask.is_empty() {
+        // The refusal says why.
+        return Ok(Some((ids, true)));
+    }
+    let left: Vec<_> = rules
+        .iter()
+        .copied()
+        .filter(|rule| !can_ask.contains(&rule.id))
+        .collect();
+    if let Some(why) = claude.and_then(|scan| card::why_not(scan, &left)) {
+        say!("{} It can ask about the rest.\n", output::safe(&why));
+    }
+    if ask {
+        return Ok(Some((can_ask, true)));
     }
     loop {
         let line = prompt("Should Claude Code ask you each time, or never do it? [ASK/never]")?;
         match line.trim().to_ascii_lowercase().as_str() {
-            "" | "a" | "ask" => return Ok(Some((ids, true))),
+            "" | "a" | "ask" => return Ok(Some((can_ask, true))),
             "n" | "never" => return Ok(Some((ids, false))),
             _ => say!("Type ask or never."),
         }

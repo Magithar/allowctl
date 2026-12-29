@@ -269,26 +269,49 @@ fn can_ask_first(report: &ScanReport, ids: &[String]) -> Result<()> {
 /// Commands that `acceptEdits` runs on files in the project without asking.
 const ACCEPT_EDITS_COMMANDS: &[&str] = &["mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed"];
 
+/// Whether `acceptEdits` allows what this rule does, with or without the rule.
+pub fn accept_edits_allows(rule: &PermissionRule) -> bool {
+    is_write_tool(&rule.tool)
+        || (is_shell_tool(&rule.tool)
+            && rule.specifier.as_deref().is_some_and(|command| {
+                let name = command.split([' ', ':']).next().unwrap_or_default();
+                ACCEPT_EDITS_COMMANDS.contains(&name)
+            }))
+}
+
 /// Why Claude Code would still not ask about these allow rules once they are
 /// gone: its mode or sandbox answers for the user, or another rule allows the same.
 pub fn why_claude_would_not_ask(scan: &AgentScan, ids: &[String]) -> Option<String> {
-    let rules: Vec<_> = scan
-        .grants()
+    scan.grants()
         .filter(|rule| rule.pool == "allow" && ids.contains(&rule.id))
-        .collect();
-    let mode = scan.settings.get("defaultMode").map(String::as_str);
-    match mode {
+        .find_map(|rule| why_not_about(scan, rule, ids))
+}
+
+/// Those of `ids` that Claude Code asks about once their rules, and only theirs,
+/// are gone. `why_claude_would_not_ask` has nothing against the result.
+pub fn claude_would_ask(scan: &AgentScan, ids: &[String]) -> Vec<String> {
+    let mut ids = ids.to_vec();
+    loop {
+        // A rule that stays can cover another one, so look again after each round.
+        let kept: Vec<String> = scan
+            .grants()
+            .filter(|rule| rule.agent == AgentId::ClaudeCode && rule.pool == "allow")
+            .filter(|rule| rule.controllable && ids.contains(&rule.id))
+            .filter(|rule| why_not_about(scan, rule, &ids).is_none())
+            .map(|rule| rule.id.clone())
+            .collect();
+        if kept.len() == ids.len() {
+            return ids;
+        }
+        ids = kept;
+    }
+}
+
+fn why_not_about(scan: &AgentScan, rule: &PermissionRule, ids: &[String]) -> Option<String> {
+    match scan.settings.get("defaultMode").map(String::as_str) {
         None | Some("default" | "plan") => {}
         Some("acceptEdits") => {
-            let accepted = rules.iter().find(|rule| {
-                is_write_tool(&rule.tool)
-                    || (is_shell_tool(&rule.tool)
-                        && rule.specifier.as_deref().is_some_and(|command| {
-                            let name = command.split([' ', ':']).next().unwrap_or_default();
-                            ACCEPT_EDITS_COMMANDS.contains(&name)
-                        }))
-            });
-            if let Some(rule) = accepted {
+            if accept_edits_allows(rule) {
                 return Some(format!(
                     "Claude Code would still not ask about {} [{}]: its permission mode, acceptEdits, allows file changes without asking",
                     rule.display, rule.id
@@ -311,34 +334,28 @@ pub fn why_claude_would_not_ask(scan: &AgentScan, ids: &[String]) -> Option<Stri
     let setting = |key: &str| scan.settings.get(key).map(String::as_str);
     if setting("sandbox.enabled") == Some("true")
         && setting("sandbox.autoAllowBashIfSandboxed") == Some("true")
+        && is_shell_tool(&rule.tool)
     {
-        if let Some(rule) = rules.iter().find(|rule| is_shell_tool(&rule.tool)) {
-            return Some(format!(
-                "Claude Code would still not ask about {} [{}]: its sandbox runs commands without asking, because sandbox.autoAllowBashIfSandboxed is true",
-                rule.display, rule.id
-            ));
-        }
+        return Some(format!(
+            "Claude Code would still not ask about {} [{}]: its sandbox runs commands without asking, because sandbox.autoAllowBashIfSandboxed is true",
+            rule.display, rule.id
+        ));
     }
-    for rule in rules {
-        let broader = scan.grants().find(|other| {
-            other.pool == "allow"
-                && other.effect == Effect::Allow
-                && !ids.contains(&other.id)
-                && allowctl_adapters::claude::rule_covers(other, rule)
-        });
-        if let Some(other) = broader {
-            return Some(format!(
-                "Claude Code would still not ask about {} [{}], because {} [{}] in {} allows it too. Add --grant {} to ask about both",
-                rule.display,
-                rule.id,
-                other.display,
-                other.id,
-                other.source_path.display(),
-                other.id
-            ));
-        }
-    }
-    None
+    let other = scan.grants().find(|other| {
+        other.pool == "allow"
+            && other.effect == Effect::Allow
+            && !ids.contains(&other.id)
+            && allowctl_adapters::claude::rule_covers(other, rule)
+    })?;
+    Some(format!(
+        "Claude Code would still not ask about {} [{}], because {} [{}] in {} allows it too. Add --grant {} to ask about both",
+        rule.display,
+        rule.id,
+        other.display,
+        other.id,
+        other.source_path.display(),
+        other.id
+    ))
 }
 
 /// Every id must be a folder Codex trusts, or nothing is changed.
@@ -651,7 +668,7 @@ fn verify_changes(
 ) -> Result<VerifyReport> {
     if changes.is_empty() {
         return Err(Error::not_found(
-            "no applied operation was recorded; run allowctl off or allowctl readonly first",
+            "nothing to check yet: allowctl has not changed any settings. To make your agents read-only: allowctl readonly",
         ));
     }
     let full = scan(ctx, None)?;

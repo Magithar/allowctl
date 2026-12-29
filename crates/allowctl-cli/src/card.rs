@@ -234,7 +234,10 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
             text: format!("{agent} {text}"),
             detail,
             fix,
-            ask: if matches!(id, "any-command" | "risky-commands") {
+            ask: if id == "risky-commands"
+                // Asking about some of them would not fix "any command".
+                || (id == "any-command" && askable(scan).1.is_empty())
+            {
                 ask_first(scan)
             } else {
                 Vec::new()
@@ -312,23 +315,66 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
             rule_fix(scan),
         );
     } else {
-        let risky: Vec<String> = commands(scan, Effect::Allow)
-            .into_iter()
-            .filter(|(_, high)| *high)
-            .map(|(name, _)| name)
-            .collect();
-        if !risky.is_empty() {
-            let count = match risky.len() {
-                1 => "a risky command".to_string(),
-                many => format!("{many} risky commands"),
+        let count = |risky: &[String]| match risky.len() {
+            1 => "a risky command".to_string(),
+            many => format!("{many} risky commands"),
+        };
+        let (ask, left) = askable(scan);
+        if !ask.is_empty() && !left.is_empty() {
+            // Two problems, so that fixing the first doesn't read as fixing both.
+            let named = |rules: &[&PermissionRule]| {
+                let mut found: Vec<String> = Vec::new();
+                for rule in rules {
+                    let (name, _) = command_risk(rule);
+                    if !found.contains(&name) {
+                        found.push(name);
+                    }
+                }
+                found
             };
+            let (ask, still) = (named(&ask), named(&left));
             add(
                 "risky-commands",
                 Level::Review,
-                &format!("can run {count} without asking"),
-                names(&risky),
+                &format!("can run {} without asking", count(&ask)),
+                names(&ask),
                 rule_fix(scan),
             );
+            let by_mode = by_accept_edits(scan, &left);
+            add(
+                "always-allowed-commands",
+                Level::Review,
+                &format!(
+                    "can run {} without asking, {}",
+                    count(&still),
+                    if by_mode {
+                        "because it accepts edits"
+                    } else {
+                        "because another setting allows it"
+                    }
+                ),
+                names(&still),
+                if by_mode {
+                    mode_fix(scan)
+                } else {
+                    rule_fix(scan)
+                },
+            );
+        } else {
+            let risky: Vec<String> = commands(scan, Effect::Allow)
+                .into_iter()
+                .filter(|(_, high)| *high)
+                .map(|(name, _)| name)
+                .collect();
+            if !risky.is_empty() {
+                add(
+                    "risky-commands",
+                    Level::Review,
+                    &format!("can run {} without asking", count(&risky)),
+                    names(&risky),
+                    rule_fix(scan),
+                );
+            }
         }
         if reads_any(scan) {
             add(
@@ -413,27 +459,29 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
     found
 }
 
-/// The risky commands, riskiest first, when without their rules the agent asks.
-/// Not when something else would still allow them, nor when a rule is in a file
-/// allowctl doesn't modify.
-fn ask_first(scan: &AgentScan) -> Vec<Ask> {
+/// Claude Code's rules for risky commands: those it asks about once they are
+/// gone, then those it would still run, because something else allows them or
+/// their file is one allowctl doesn't modify.
+fn askable(scan: &AgentScan) -> (Vec<&PermissionRule>, Vec<&PermissionRule>) {
     if scan.agent != AgentId::ClaudeCode {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let mut rules: Vec<&PermissionRule> = scan
+    let rules: Vec<&PermissionRule> = scan
         .grants()
         .filter(|rule| rule.effect == Effect::Allow && is_shell(rule) && is_risky(rule))
         .collect();
-    if rules
-        .iter()
-        .any(|rule| !rule.controllable || rule.pool != "allow")
-    {
-        return Vec::new();
+    // One in a plugin or in Claude's own list can stand in for any other.
+    if rules.iter().any(|rule| rule.pool != "allow") {
+        return (Vec::new(), rules);
     }
     let ids: Vec<String> = rules.iter().map(|rule| rule.id.clone()).collect();
-    if allowctl_policy::why_claude_would_not_ask(scan, &ids).is_some() {
-        return Vec::new();
-    }
+    let ids = allowctl_policy::claude_would_ask(scan, &ids);
+    rules.into_iter().partition(|rule| ids.contains(&rule.id))
+}
+
+/// The risky commands Claude Code can be told to ask about, riskiest first.
+fn ask_first(scan: &AgentScan) -> Vec<Ask> {
+    let (mut rules, _) = askable(scan);
     rules.sort_by_key(|rule| std::cmp::Reverse(rule.risk.level.rank()));
     let mut commands: Vec<Ask> = Vec::new();
     for rule in rules {
@@ -516,26 +564,57 @@ fn pushes(rule: &PermissionRule) -> bool {
     name == "git" || name.starts_with("git push")
 }
 
-/// The names of the risky commands, and the ids of their rules. Empty where
-/// asking first can't work.
-pub(crate) fn worth_asking(scan: &AgentScan) -> (Vec<String>, Vec<String>) {
-    let ids: Vec<String> = ask_first(scan)
-        .into_iter()
-        .flat_map(|command| command.ids)
-        .collect();
+/// What `allowctl` can offer to have Claude Code ask about.
+pub(crate) struct WorthAsking {
+    pub names: Vec<String>,
+    pub ids: Vec<String>,
+    /// Why some risky commands are not among them, in a sentence.
+    pub except: Option<String>,
+}
+
+pub(crate) fn worth_asking(scan: &AgentScan) -> WorthAsking {
+    let (mut rules, left) = askable(scan);
+    rules.sort_by_key(|rule| std::cmp::Reverse(rule.risk.level.rank()));
+    WorthAsking {
+        names: briefly(&rules),
+        ids: rules.iter().map(|rule| rule.id.clone()).collect(),
+        except: why_not(scan, &left),
+    }
+}
+
+/// Why Claude Code can't be told to ask about these, for a person.
+pub(crate) fn why_not(scan: &AgentScan, rules: &[&PermissionRule]) -> Option<String> {
+    if rules.is_empty() {
+        return None;
+    }
+    let names = crate::plain::list(&briefly(rules));
+    let why = if by_accept_edits(scan, rules) {
+        "it is set to accept edits, which allows that in your project"
+    } else if mode(scan) == Some("dontAsk") {
+        "its mode blocks instead of asking"
+    } else {
+        "something else in its settings still allows that"
+    };
+    Some(format!(
+        "Claude Code can't be told to ask about {names}: {why}."
+    ))
+}
+
+fn by_accept_edits(scan: &AgentScan, rules: &[&PermissionRule]) -> bool {
+    mode(scan) == Some("acceptEdits")
+        && rules
+            .iter()
+            .all(|rule| allowctl_policy::accept_edits_allows(rule))
+}
+
+fn briefly(rules: &[&PermissionRule]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for id in &ids {
-        for name in scan
-            .grants()
-            .filter(|rule| rule.id == *id)
-            .map(crate::plain::brief)
-        {
-            if !names.contains(&name) {
-                names.push(name);
-            }
+    for name in rules.iter().map(|rule| crate::plain::brief(rule)) {
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
-    (names, ids)
+    names
 }
 
 /// Where a person takes an allow rule back.
