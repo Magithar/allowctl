@@ -370,7 +370,11 @@ fn undo_keeps_what_the_agent_and_the_person_changed_since() {
 fn undo_does_not_call_a_single_permission_change_off() {
     let fixture = Fixture::new();
     fixture.write_claude(r#"{"permissions":{"allow":["Bash(find:*)"]}}"#);
-    fixture.write_codex("[projects.\"/gone/for/good\"]\ntrust_level = \"trusted\"\n");
+    // A full path on Windows too, where one without a drive is not tidied.
+    fixture.write_codex(&format!(
+        "[projects.\"{}/gone\"]\ntrust_level = \"trusted\"\n",
+        escaped(&fixture.project)
+    ));
     let scan = fixture.json(&["scan", "--json"]);
     let id = scan["agents"]
         .as_array()
