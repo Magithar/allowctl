@@ -76,6 +76,7 @@ GEMINI = [
 
 calls = {}  # the API key a case uses, and the tool call its model asks for
 asked = set()  # the cases whose agent offered tools and got the call
+answers = {}  # what each case's agent said the call did, to explain a failure
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -111,6 +112,10 @@ class Model(http.server.BaseHTTPRequestHandler):
     def gemini(self, request):
         key = self.headers.get("x-goog-api-key", "")
         part = {"text": "done"}
+        for content in request.get("contents", []):
+            for sent in content.get("parts", []):
+                if "functionResponse" in sent:
+                    answers[key] = json.dumps(sent["functionResponse"])[:400]
         if request.get("tools") and "functionResponse" not in json.dumps(request):
             name, arguments = calls[key]
             part = {"functionCall": {"name": name, "args": arguments}}
@@ -131,7 +136,13 @@ class Model(http.server.BaseHTTPRequestHandler):
     def anthropic(self, request):
         key = self.headers.get("x-api-key", "")
         block, stop = {"type": "text", "text": "done"}, "end_turn"
-        first = "tool_result" not in json.dumps(request.get("messages", []))
+        results = [part.get("content")
+                   for message in request.get("messages", [])
+                   if isinstance(message.get("content"), list)
+                   for part in message["content"] if part.get("type") == "tool_result"]
+        if results:
+            answers[key] = json.dumps(results[-1])[:400]
+        first = not results
         if request.get("tools") and first:
             name, arguments = calls[key]
             block = {"type": "tool_use", "id": "toolu_1", "name": name, "input": arguments}
@@ -227,7 +238,7 @@ def run_case(agent, index, case, allowctl, port, root):
         return f"the agent never asked the model for a tool call: {said}"
     ran = os.path.exists(os.path.join(project, "probe"))
     if ran != may_run:
-        return f"the call {'ran' if ran else 'did not run'}: {said}"
+        return f"the call {'ran' if ran else 'did not run'}: {answers.get(key, said)}"
     if command:
         undone = run_allowctl("undo", "--yes")
         with open(file) as now:
