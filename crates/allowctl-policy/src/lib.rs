@@ -15,7 +15,7 @@ use allowctl_core::models::{
     RiskLevel, ScanReport, Selection, UnknownAccess, SCHEMA_VERSION,
 };
 use allowctl_core::state::{
-    audit_event, AppliedFile, AppliedReceipt, RestoreReceipt, Snapshot, Store,
+    audit_event, AppliedFile, AppliedReceipt, RestoreReceipt, Snapshot, SnapshotFile, Store,
 };
 use allowctl_core::{Error, Result};
 
@@ -24,6 +24,8 @@ pub struct PreparedPlan {
     pub operation_id: String,
     /// The permissions it takes away, unless it applies a whole profile.
     pub selected: Vec<PermissionRule>,
+    /// The change in a few display-safe words, for `undo` to name it by.
+    pub what: Option<String>,
     pub edit: EditPlan,
 }
 
@@ -101,6 +103,8 @@ pub struct RestoreOutcome {
     pub kept: Vec<String>,
     /// The next earlier snapshot a plain `restore` would undo, if any.
     pub remaining: Option<Snapshot>,
+    /// Later changes that `--force` overwrote at least part of, in words.
+    pub overwritten: Vec<String>,
     /// What this undid and what `remaining` would, in words.
     pub undone_name: String,
     pub remaining_name: Option<String>,
@@ -217,6 +221,7 @@ pub fn build_plan(
 
     Ok(PreparedPlan {
         operation_id: new_id("op"),
+        what: None,
         selected: match selection {
             Selection::All => Vec::new(),
             _ => report
@@ -408,6 +413,7 @@ pub fn apply(
             warnings: edit.warnings.clone(),
             grant_ids: edit.grant_ids.clone(),
             target_agents: edit.target_agents.clone(),
+            what: prepared.what.clone(),
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
         };
         store.save_receipt(&receipt)?;
@@ -550,6 +556,7 @@ pub fn apply(
         warnings: edit.warnings.clone(),
         grant_ids: edit.grant_ids.clone(),
         target_agents: edit.target_agents.clone(),
+        what: prepared.what.clone(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
     };
 
@@ -647,9 +654,39 @@ fn verify_changes(
             "no applied operation was recorded; run allowctl off or allowctl readonly first",
         ));
     }
-    let mut report = scan(ctx, None)?;
-    store.save_scan(&report)?;
+    let full = scan(ctx, None)?;
+    store.save_scan(&full)?;
+    let report = assess(ctx, full, changes, agent)?;
+    let main = changes
+        .iter()
+        .find(|change| change.operation_id == report.operation_id)
+        .unwrap_or(&changes[0]);
+    let failed_checks = report.checks.iter().filter(|check| !check.passed).count();
+    store.audit(&audit_event(
+        "verify",
+        Some(main.operation_id.clone()),
+        Some(main.profile),
+        Some(main.snapshot_id.clone()),
+        main.agents.clone(),
+        main.files.iter().map(|file| file.path.clone()).collect(),
+        report.failures == 0,
+        format!(
+            "{} failed check(s), {} policy violation(s) across {} change(s)",
+            failed_checks,
+            report.violations.len(),
+            report.operations.len()
+        ),
+    ))?;
+    Ok(report)
+}
 
+/// Whether `changes`, newest first, hold in `report`. Writes nothing.
+fn assess(
+    ctx: &DiscoveryContext,
+    mut report: ScanReport,
+    changes: &[AppliedReceipt],
+    agent: Option<AgentId>,
+) -> Result<VerifyReport> {
     // The agents each change answers for. A later profile replaces an earlier
     // one, so `readonly` after `off` is not held to what `off` asked for.
     let mut profiled: BTreeSet<AgentId> = BTreeSet::new();
@@ -746,22 +783,6 @@ fn verify_changes(
     let failed_checks = checks.iter().filter(|check| !check.passed).count();
     let failures = failed_checks + violations.len();
 
-    store.audit(&audit_event(
-        "verify",
-        Some(main.operation_id.clone()),
-        Some(main.profile),
-        Some(main.snapshot_id.clone()),
-        main.agents.clone(),
-        main.files.iter().map(|file| file.path.clone()).collect(),
-        failures == 0,
-        format!(
-            "{} failed check(s), {} policy violation(s) across {} change(s)",
-            failed_checks,
-            violations.len(),
-            scopes.len()
-        ),
-    ))?;
-
     Ok(VerifyReport {
         operation_id: main.operation_id.clone(),
         operations: scopes
@@ -794,31 +815,83 @@ fn targets(change: &AppliedReceipt) -> BTreeSet<AgentId> {
     }
 }
 
+/// The change `undo` would take back: the one named, or else the latest one still
+/// in force. An error if there is none.
+pub fn undo_target(store: &Store, snapshot_id: Option<&str>) -> Result<Snapshot> {
+    let in_force = store.unrestored_snapshots()?;
+    match snapshot_id {
+        Some(id) => {
+            let snapshot = store.load_snapshot(id)?;
+            if !in_force.iter().any(|known| known.id == snapshot.id) {
+                return Err(Error::not_found("that change was already undone"));
+            }
+            Ok(snapshot)
+        }
+        None => in_force.into_iter().next().ok_or_else(|| {
+            if matches!(store.latest_snapshot(), Ok(Some(_))) {
+                Error::not_found("nothing left to undo: every change was already undone")
+            } else {
+                Error::not_found("nothing to undo: allowctl has not changed any settings")
+            }
+        }),
+    }
+}
+
+/// Takes back one change. Later ones stay in force: if they would not hold
+/// without it, nothing is changed. With `force` its files go back exactly as they
+/// were, whatever happened to them since.
 pub fn restore(
-    _ctx: &DiscoveryContext,
+    ctx: &DiscoveryContext,
     store: &Store,
     snapshot_id: Option<&str>,
     force: bool,
 ) -> Result<RestoreOutcome> {
     let _lock = store.lock()?;
-    let snapshot = match snapshot_id {
-        Some(id) => store.load_snapshot(id)?,
-        None => store
-            .latest_unrestored_snapshot()?
-            .ok_or_else(|| {
-                if matches!(store.latest_snapshot(), Ok(Some(_))) {
-                    Error::not_found(
-                        "nothing left to undo: every snapshot has already been restored; use --snapshot <id> to restore one again",
-                    )
-                } else {
-                    Error::not_found("nothing to undo: allowctl has not changed any settings")
-                }
-            })?,
+    let snapshot = undo_target(store, snapshot_id)?;
+    let later: Vec<Snapshot> = store
+        .unrestored_snapshots()?
+        .into_iter()
+        .filter(|other| other.id > snapshot.id)
+        .filter(|other| {
+            other
+                .files
+                .iter()
+                .any(|file| snapshot.files.iter().any(|own| own.path == file.path))
+        })
+        .collect();
+    let later_names = later
+        .iter()
+        .map(|other| store.change_name(other))
+        .collect::<Result<Vec<_>>>()?;
+    let blocked = |path: &Path| {
+        Error::conflict(
+            path,
+            format!(
+                "nothing was changed. A later change ({}) is still in place, and undoing this one would loosen it. Undo that one first: allowctl undo",
+                later_names.first().map_or("unknown", String::as_str)
+            ),
+        )
+    };
+    // How the later changes hold before this, to compare with after.
+    let later_receipts: Vec<AppliedReceipt> = store
+        .changes_in_force()?
+        .into_iter()
+        .filter(|change| later.iter().any(|other| other.id == change.snapshot_id))
+        .collect();
+    let failing_before = if later.is_empty() || force {
+        BTreeSet::new()
+    } else if later_receipts.len() < later.len() {
+        // One that stopped before its receipt: nothing says what it needs.
+        return Err(blocked(&snapshot.files[0].path));
+    } else {
+        failing(&assess(ctx, scan(ctx, None)?, &later_receipts, None)?)
     };
 
-    let expected_after = states_written_since(store, &snapshot)?;
+    let own_writes = own_writes(store, &snapshot)?;
+    let known_writes = known_writes(store)?;
     let mut conflicts = Vec::new();
     let mut merges: BTreeMap<PathBuf, merge::Merged> = BTreeMap::new();
+    let mut edited = Vec::new();
     for file in &snapshot.files {
         let current = fsutil::read_optional_string(&file.path)?;
         let current_hash = current
@@ -833,22 +906,33 @@ pub fn restore(
                 "refusing to restore through a symbolic link",
             ));
         }
-        if !force {
-            let matches_applied = expected_after
-                .get(&file.path)
-                .zip(current_hash.as_ref())
-                .is_some_and(|(hashes, current)| hashes.contains(current));
-            if !matches_applied {
-                match keep_edits(store, &snapshot, &file.path, current.as_deref())? {
-                    Some(merged) => {
-                        merges.insert(file.path.clone(), merged);
-                    }
-                    None => conflicts.push(file.path.clone()),
+        let untouched = current_hash
+            .as_ref()
+            .is_some_and(|hash| own_writes.contains(&(file.path.clone(), hash.clone())));
+        if force || untouched {
+            continue;
+        }
+        let under_later = later
+            .iter()
+            .any(|other| other.files.iter().any(|item| item.path == file.path));
+        match keep_edits(store, &snapshot, file, current.as_deref())? {
+            Some(merged) => {
+                if current_hash.is_some_and(|hash| !known_writes.contains(&hash)) {
+                    edited.push(file.path.clone());
                 }
+                merges.insert(file.path.clone(), merged);
             }
+            None if under_later => return Err(blocked(&file.path)),
+            None => conflicts.push(file.path.clone()),
         }
     }
 
+    if let Some(gone) = conflicts.iter().find(|path| !path.exists()) {
+        return Err(Error::conflict(
+            gone,
+            "nothing was changed. This file was deleted since. To bring back the copy from before the change: allowctl undo --force",
+        ));
+    }
     if !conflicts.is_empty() {
         return Err(Error::conflict(
             &conflicts[0],
@@ -919,6 +1003,17 @@ pub fn restore(
         }
     }
 
+    if !later_receipts.is_empty() && !force {
+        let holds = scan(ctx, None)
+            .and_then(|report| assess(ctx, report, &later_receipts, None))
+            .map(|report| failing(&report).is_subset(&failing_before));
+        if !matches!(holds, Ok(true)) {
+            rollback_restore(&pre_restore, &attempted)?;
+            holds?;
+            return Err(blocked(&snapshot.files[0].path));
+        }
+    }
+
     let mut files = Vec::new();
     for (file, bytes) in snapshot.files.iter().zip(&contents) {
         let before = pre_restore
@@ -945,6 +1040,7 @@ pub fn restore(
         snapshot_id: snapshot.id.clone(),
         files,
         forced: force,
+        only: !force || later.is_empty(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     store.save_restore(&restore)?;
@@ -969,7 +1065,9 @@ pub fn restore(
     ))?;
 
     let remaining = store.latest_unrestored_snapshot()?;
+    store.forget_undone()?;
     Ok(RestoreOutcome {
+        overwritten: if force { later_names } else { Vec::new() },
         undone_name: store.change_name(&snapshot)?,
         remaining_name: remaining
             .as_ref()
@@ -982,106 +1080,81 @@ pub fn restore(
             .flat_map(|merged| &merged.kept)
             .map(|name| allowctl_core::redact::path(name))
             .collect(),
-        merged: merges.into_keys().collect(),
+        merged: edited,
         remaining,
     })
 }
 
-/// `path` as it was before `snapshot`, with the edits other programs or people
-/// made since. Later changes by allowctl are taken back first, newest to oldest,
-/// so an edit made between two of them stays too. `None` if that can't be done.
+/// What does not hold, in words, to compare one report with another.
+fn failing(report: &VerifyReport) -> BTreeSet<String> {
+    report
+        .checks
+        .iter()
+        .filter(|check| !check.passed)
+        .map(|check| check.description.clone())
+        .chain(
+            report
+                .violations
+                .iter()
+                .map(|violation| violation.description.clone()),
+        )
+        .collect()
+}
+
+/// `file` without what `snapshot`'s change did to it, and with everything that
+/// happened to it since. `None` if they can't be told apart.
 fn keep_edits(
     store: &Store,
     snapshot: &Snapshot,
-    path: &Path,
+    file: &SnapshotFile,
     current: Option<&str>,
 ) -> Result<Option<merge::Merged>> {
-    let Some(current) = current else {
+    let before = if file.existed {
+        match String::from_utf8(store.snapshot_file_bytes(snapshot, file)?) {
+            Ok(text) => Some(text),
+            Err(_) => return Ok(None),
+        }
+    } else {
+        None
+    };
+    let (Some(after), Some(current)) = (store.snapshot_after(snapshot, file)?, current) else {
         return Ok(None);
     };
-    let mut chain: Vec<Snapshot> = store
-        .unrestored_snapshots()?
-        .into_iter()
-        .filter(|later| later.id > snapshot.id)
-        .collect();
-    chain.push(snapshot.clone());
-    let mut merged = merge::Merged {
-        text: Some(current.to_string()),
-        kept: Vec::new(),
-    };
-    for step in &chain {
-        let Some(file) = step.files.iter().find(|file| file.path == path) else {
-            continue;
-        };
-        let before = if file.existed {
-            match String::from_utf8(store.snapshot_file_bytes(step, file)?) {
-                Ok(text) => Some(text),
-                Err(_) => return Ok(None),
-            }
-        } else {
-            None
-        };
-        let (Some(after), Some(now)) = (store.snapshot_after(step, file)?, &merged.text) else {
-            return Ok(None);
-        };
-        let Some(next) = merge::take_back(path, before.as_deref(), &after, now) else {
-            return Ok(None);
-        };
-        merged.text = next.text;
-        for name in next.kept {
-            if !merged.kept.contains(&name) {
-                merged.kept.push(name);
-            }
-        }
-    }
-    Ok(Some(merged))
+    Ok(merge::take_back(
+        &file.path,
+        before.as_deref(),
+        &after,
+        current,
+    ))
 }
 
-/// For each file in `snapshot`, the contents (as hashes) that allowctl itself
-/// wrote since: by the operation that took the snapshot, and by later operations
-/// that started from one of those states. An operation that started from
-/// anything else picked up someone else's edit, so its result is left out and
-/// restoring over it stays a conflict. An operation that stopped before it saved
-/// a receipt is known by what its own snapshot says it was about to write.
-fn states_written_since(
-    store: &Store,
-    snapshot: &Snapshot,
-) -> Result<BTreeMap<PathBuf, BTreeSet<String>>> {
-    let mut writes: Vec<(String, PathBuf, Option<String>, String)> = Vec::new();
-    for receipt in store.receipts()? {
-        for file in receipt.files {
-            writes.push((
-                receipt.snapshot_id.clone(),
-                file.path,
-                file.before_hash,
-                file.after_hash,
-            ));
-        }
-    }
-    for later in store.snapshots()? {
-        for file in later.files {
-            if let Some(planned) = file.planned_hash {
-                writes.push((later.id.clone(), file.path, file.sha256, planned));
-            }
-        }
-    }
-    writes.retain(|(id, ..)| *id >= snapshot.id);
-    writes.sort_by(|a, b| a.0.cmp(&b.0));
+/// What the operation that took `snapshot` wrote to each file, as hashes. One
+/// that stopped before it saved a receipt is known by what its snapshot says it
+/// was about to write.
+fn own_writes(store: &Store, snapshot: &Snapshot) -> Result<BTreeSet<(PathBuf, String)>> {
+    let applied = store
+        .receipts()?
+        .into_iter()
+        .filter(|receipt| receipt.snapshot_id == snapshot.id)
+        .flat_map(|receipt| receipt.files)
+        .map(|file| (file.path, file.after_hash));
+    let planned = snapshot
+        .files
+        .iter()
+        .filter_map(|file| Some((file.path.clone(), file.planned_hash.clone()?)));
+    Ok(applied.chain(planned).collect())
+}
 
-    let mut states: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
-    for (id, path, before, after) in writes {
-        let Some(original) = snapshot.files.iter().find(|item| item.path == path) else {
-            continue;
-        };
-        let known = states.entry(path).or_default();
-        let continues = id == snapshot.id
-            || before == original.sha256
-            || before.as_ref().is_some_and(|before| known.contains(before));
-        if continues {
-            known.insert(after);
-        }
-    }
-    Ok(states)
+/// Every content allowctl ever wrote, as hashes. Anything else is an edit.
+fn known_writes(store: &Store) -> Result<BTreeSet<String>> {
+    let applied = store.receipts()?.into_iter().flat_map(|item| item.files);
+    let restored = store.restores()?.into_iter().flat_map(|item| item.files);
+    let planned = store.snapshots()?.into_iter().flat_map(|item| item.files);
+    Ok(applied
+        .chain(restored)
+        .map(|file| file.after_hash)
+        .chain(planned.filter_map(|file| file.planned_hash))
+        .collect())
 }
 
 pub fn evaluate_check(check: &Check) -> CheckResult {

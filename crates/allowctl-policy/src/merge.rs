@@ -43,7 +43,7 @@ fn json(before: Option<&str>, after: &str, current: &str) -> Option<Merged> {
         // No comments to lose. With no edits left, the original comes back exactly.
         match before {
             Some(before) if merged == old => Some(before.to_string()),
-            _ => Some(serde_json::to_string_pretty(&merged).ok()? + "\n"),
+            _ => Some(jsonc::format_like(&merged, before.or(Some(current))).ok()?),
         }
     } else {
         let mut text = current.to_string();

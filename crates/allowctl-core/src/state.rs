@@ -68,6 +68,9 @@ pub struct AppliedReceipt {
     /// means every supported agent.
     #[serde(default)]
     pub target_agents: Option<Vec<AgentId>>,
+    /// The change in a few display-safe words, such as `ask first: rm`.
+    #[serde(default)]
+    pub what: Option<String>,
     pub tool_version: String,
 }
 
@@ -80,6 +83,10 @@ pub struct RestoreReceipt {
     pub snapshot_id: String,
     pub files: Vec<AppliedFile>,
     pub forced: bool,
+    /// Only this change was undone; later ones to the same files still hold.
+    /// Without it, as in older receipts, they were undone along with it.
+    #[serde(default)]
+    pub only: bool,
     pub tool_version: String,
 }
 
@@ -371,6 +378,9 @@ impl Store {
             }
             let snapshot = self.load_snapshot(&id)?;
             let undone = restores.iter().any(|restore| {
+                if restore.only {
+                    return restore.snapshot_id == snapshot.id;
+                }
                 id_time(&restore.id) > id_time(&snapshot.id)
                     && restore.snapshot_id <= snapshot.id
                     && snapshot
@@ -384,6 +394,23 @@ impl Store {
             unrestored.push(snapshot);
         }
         Ok(unrestored)
+    }
+
+    /// Deletes the saved settings of every change that was undone. They can hold
+    /// secrets, and nothing needs them any more. The record of the change stays.
+    pub fn forget_undone(&self) -> Result<()> {
+        let kept: Vec<String> = self
+            .unrestored_snapshots()?
+            .into_iter()
+            .map(|snapshot| snapshot.id)
+            .collect();
+        for id in self.snapshot_ids()? {
+            let files = self.snapshots_dir().join(&id).join("files");
+            if !kept.contains(&id) && files.is_dir() && !fsutil::is_symlink(&files) {
+                fs::remove_dir_all(&files).map_err(|error| Error::io(&files, error))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn snapshot_file_bytes(&self, snapshot: &Snapshot, file: &SnapshotFile) -> Result<Vec<u8>> {
@@ -470,14 +497,21 @@ impl Store {
         self.read_all(&self.applied_dir())
     }
 
+    pub fn restores(&self) -> Result<Vec<RestoreReceipt>> {
+        self.read_all(&self.restores_dir())
+    }
+
     /// The change that took `snapshot`, in words: its profile, or how many single
     /// permissions it covered. Those are recorded under a profile nobody chose.
     pub fn change_name(&self, snapshot: &Snapshot) -> Result<String> {
-        let grants = self
+        let receipt = self
             .receipts()?
             .into_iter()
-            .find(|receipt| receipt.snapshot_id == snapshot.id)
-            .and_then(|receipt| receipt.grant_ids);
+            .find(|receipt| receipt.snapshot_id == snapshot.id);
+        if let Some(what) = receipt.as_ref().and_then(|receipt| receipt.what.clone()) {
+            return Ok(what);
+        }
+        let grants = receipt.and_then(|receipt| receipt.grant_ids);
         Ok(match grants.map(|ids| ids.len()) {
             None => snapshot.profile.to_string(),
             Some(1) => "1 permission".to_string(),
@@ -582,6 +616,9 @@ fn applied_at(receipt: &AppliedReceipt) -> &str {
 
 /// Whether `restore` put back files as they were before this change.
 fn undoes(restore: &RestoreReceipt, change: &AppliedReceipt) -> bool {
+    if restore.only && !change.snapshot_id.is_empty() {
+        return restore.snapshot_id == change.snapshot_id;
+    }
     let restored = |path: &Path| restore.files.iter().any(|done| done.path == path);
     id_time(&restore.id) > applied_at(change)
         && id_time(&restore.snapshot_id) <= applied_at(change)

@@ -1,17 +1,18 @@
 # allowctl
 
-**See what your AI coding agents can do without asking you, and make them read-only with one command.**
+**See what your AI coding agents can do without asking you, and make them ask first or read-only.**
 
 Works with Claude Code, OpenAI Codex, and OpenCode, with Gemini CLI as a preview.
 
-Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you the full list and can switch your agents to look-but-don't-touch. You can undo it anytime.
+Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you what they can do, riskiest first. It can make Claude Code ask you again before the risky commands, or switch your agents to look-but-don't-touch. You can undo it anytime.
 
 ```text
 Claude Code
   Can do this without asking you:
-    ! Run any command on this computer
+    ! Run rm: deletes files
+    ! Run curl: can send and download files
     ! Use the connected github tools (MCP)
-    - Open docs.example.com
+    - Run certain commands: npm run test, ls
 ```
 
 ## Install
@@ -34,7 +35,7 @@ npx allowctl scan --all
 allowctl
 ```
 
-It lists what your agents can do, then asks whether to make them read-only. Nothing changes unless you type `y`. After a change, start a new chat in your agent, because chats that are already open keep their old permissions.
+It lists what your agents can do, then offers to make Claude Code ask first or your agents read-only. Nothing changes unless you type `y`. After a change, start a new chat in your agent, because chats that are already open keep their old permissions.
 
 To put your settings back:
 
@@ -46,9 +47,10 @@ allowctl undo
 
 | Run this | To |
 | --- | --- |
-| `allowctl` | See what your agents can do, and choose whether to make them read-only |
+| `allowctl` | See what your agents can do, and make them ask first or read-only |
 | `allowctl readonly` | Let agents look but not touch |
 | `allowctl off` | Do the same, and also block web access |
+| `allowctl revoke` | Pick what Claude Code must ask about first, or what your agents may never do |
 | `allowctl verify` | Check that the restrictions are still in place |
 | `allowctl undo` | Undo the last change; repeat to undo earlier ones |
 | `allowctl setup` | Approve changes from inside your agent |

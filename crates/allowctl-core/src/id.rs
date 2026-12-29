@@ -28,6 +28,22 @@ pub fn now_rfc3339() -> String {
     jiff::Timestamp::now().to_string()
 }
 
+/// How long ago `time`, an RFC 3339 time, was: `5 minutes ago`.
+pub fn ago(time: &str) -> Option<String> {
+    let then: jiff::Timestamp = time.parse().ok()?;
+    let seconds = jiff::Timestamp::now().as_second() - then.as_second();
+    Some(match seconds {
+        ..60 => "just now".to_string(),
+        60..3600 => plural(seconds / 60, "minute"),
+        3600..86_400 => plural(seconds / 3600, "hour"),
+        _ => plural(seconds / 86_400, "day"),
+    })
+}
+
+fn plural(count: i64, unit: &str) -> String {
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
+}
+
 /// Stable, short identifier for a permission rule.
 pub fn rule_id(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();

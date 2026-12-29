@@ -498,7 +498,8 @@ fn awkward_rules_still_read_like_sentences() {
     let text = home.ok(&[]);
     // Only the risky commands carry the mark.
     assert!(
-        text.contains("! Run certain commands: nohup, and others"),
+        text.contains("! Run nohup: keeps running after the chat ends")
+            && text.contains("! Run certain other commands"),
         "{text}"
     );
     assert!(

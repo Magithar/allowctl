@@ -1459,7 +1459,7 @@ fn plan_claude(
         let Some((after_value, summary)) = changes.get(&item.source.path) else {
             continue;
         };
-        let after = format_json(after_value)?;
+        let after = format_json(after_value, item.original.as_deref())?;
         if item.original.as_deref() != Some(after.as_str()) && !summary.is_empty() {
             plan.actions.push(FileAction {
                 path: item.source.path.clone(),
@@ -1676,11 +1676,9 @@ fn set_object_string(value: &mut Value, pointer: &str, expected: &str) -> Result
     Ok(true)
 }
 
-fn format_json(value: &Value) -> Result<String> {
-    let mut output = serde_json::to_string_pretty(value)
-        .map_err(|error| Error::policy(format!("cannot serialize settings: {error}")))?;
-    output.push('\n');
-    Ok(output)
+fn format_json(value: &Value, like: Option<&str>) -> Result<String> {
+    allowctl_core::jsonc::format_like(value, like)
+        .map_err(|error| Error::policy(format!("cannot serialize settings: {error}")))
 }
 
 #[cfg(test)]

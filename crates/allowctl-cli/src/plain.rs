@@ -2,7 +2,7 @@
 //! prints the full reports in `output` instead.
 
 use allowctl_core::models::{
-    AgentId, AgentScan, Effect, PermissionRule, Profile, RiskCategory, RiskLevel, ScanReport,
+    AgentId, AgentScan, Effect, PermissionRule, Profile, RiskCategory, RiskLevel, ScanReport, Scope,
 };
 
 use allowctl_policy::{PreparedPlan, VerifyReport};
@@ -11,6 +11,8 @@ use crate::output::{safe, unsupported_names};
 
 const MAX_NAMES: usize = 6;
 const MAX_ITEMS: usize = 10;
+/// How many commands a scan gives a line and a reason each.
+const MAX_REASONS: usize = 3;
 
 pub fn print_scan(report: &ScanReport) {
     let mut any_high = false;
@@ -328,7 +330,34 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
         }
     }
 
-    let commands = named_commands(scan, effect);
+    // The commands a person should look at first get a line each, with the reason.
+    let mut reasons: Vec<(String, &'static str)> = Vec::new();
+    if effect == Effect::Allow {
+        for rule in scan.grants().filter(|rule| {
+            rule.effect == effect && rule.pool != "core" && is_shell(rule) && is_risky(rule)
+        }) {
+            let (name, why) = crate::card::command_risk(rule);
+            if !why.is_empty() && !reasons.iter().any(|(known, _)| *known == name) {
+                reasons.push((name, why));
+            }
+        }
+        reasons.truncate(MAX_REASONS);
+    }
+    let commands: Vec<(String, bool)> = named_commands(scan, effect)
+        .into_iter()
+        .filter(|(name, _)| {
+            let program = name.split(' ').next().unwrap_or_default();
+            !reasons.iter().any(|(known, _)| known == program)
+        })
+        .collect();
+    for (name, why) in &reasons {
+        let shown = named_commands(scan, effect)
+            .into_iter()
+            .map(|(shown, _)| shown)
+            .find(|shown| shown.split(' ').next() == Some(name))
+            .unwrap_or_else(|| name.clone());
+        add(format!("Run {shown}: {why}"), RiskLevel::High);
+    }
     for rule in scan.grants().filter(|rule| rule.effect == effect) {
         match rule.pool.as_str() {
             // Shown on their own line: being connected is not being pre-approved.
@@ -371,12 +400,14 @@ fn abilities(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> {
     }
     // A narrower line adds nothing next to the broad one.
     for (broad, narrow) in [
-        ("Run any command on this computer", "Run certain "),
+        ("Run any command on this computer", "Run "),
         ("Change files", "Change files in "),
         ("Open any website", "Open "),
     ] {
         if found.iter().any(|(text, _)| text == broad) {
-            found.retain(|(text, _)| text == broad || !text.starts_with(narrow));
+            found.retain(|(text, _)| {
+                text == broad || !text.starts_with(narrow) || text.starts_with("Run commands")
+            });
         }
     }
     found.sort_by_key(|(_, level)| std::cmp::Reverse(level.rank()));
@@ -403,7 +434,7 @@ pub(crate) fn commands(scan: &AgentScan, effect: Effect) -> Vec<(String, bool)> 
         // A rule can open with a redirect or a pattern, not a program.
         let named = name.starts_with(|first: char| first.is_ascii_alphabetic());
         let name = if named { name } else { "…" }.to_string();
-        let high = is_high(rule.risk.level);
+        let high = is_risky(rule);
         // Two that can't be named may be two different programs.
         match commands
             .iter_mut()
@@ -452,6 +483,11 @@ pub(crate) fn is_high(level: RiskLevel) -> bool {
 }
 
 /// Modes that approve things on their own are settings, not permission rules.
+/// High risk, and not just one of the project's own scripts.
+pub(crate) fn is_risky(rule: &PermissionRule) -> bool {
+    is_high(rule.risk.level) && !crate::card::is_script(rule)
+}
+
 fn mode_ability(scan: &AgentScan) -> Option<(&'static str, RiskLevel)> {
     let key = match scan.agent {
         AgentId::ClaudeCode => "defaultMode",
@@ -600,7 +636,7 @@ pub fn and(names: &[&str]) -> String {
     }
 }
 
-fn list(names: &[String]) -> String {
+pub fn list(names: &[String]) -> String {
     if names.len() <= MAX_NAMES {
         return names.join(", ");
     }
@@ -640,6 +676,16 @@ pub fn print_plan(prepared: &PreparedPlan) {
             edit.actions.len(),
             if edit.actions.len() == 1 { "" } else { "s" }
         );
+        for action in edit
+            .actions
+            .iter()
+            .filter(|action| action.scope == Scope::Project)
+        {
+            say!(
+                "Note: {} is part of this project. If you share the project, for example in git, this changes it for everyone.",
+                safe(&action.path.display().to_string())
+            );
+        }
     }
     for warning in &edit.warnings {
         say!("Note: {}", safe(warning));
@@ -682,6 +728,40 @@ fn print_selected(prepared: &PreparedPlan) {
             say!("  ... and {} more", lines.len() - MAX_ITEMS);
         }
     }
+}
+
+/// The change in a few words, for `undo` to name it by later.
+pub fn what(prepared: &PreparedPlan) -> Option<String> {
+    let edit = &prepared.edit;
+    edit.grant_ids.as_ref()?;
+    if edit.label == Some("tidy") {
+        return Some(match prepared.selected.len() {
+            1 => "tidy 1 folder".to_string(),
+            count => format!("tidy {count} folders"),
+        });
+    }
+    let mut names: Vec<String> = Vec::new();
+    for rule in &prepared.selected {
+        let name = brief(rule);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let kind = edit.label.unwrap_or("take away");
+    Some(format!("{kind}: {}", list(&names)))
+}
+
+/// A permission as it reads inside a sentence: `git push`, `open any website`.
+pub fn brief(rule: &PermissionRule) -> String {
+    let text = permission(rule);
+    let text = text.trim_end_matches(", with any options");
+    if let Some(command) = text.strip_prefix("Run ").filter(|_| is_shell(rule)) {
+        return command.to_string();
+    }
+    let mut letters = text.chars();
+    letters.next().map_or(String::new(), |first| {
+        first.to_lowercase().chain(letters).collect()
+    })
 }
 
 /// One permission in everyday words, exact enough to tell it from the others.
@@ -728,6 +808,15 @@ fn same_permission(a: &PermissionRule, b: &PermissionRule) -> bool {
         && a.raw == b.raw
 }
 
+/// Why a permission is worth a look, or nothing.
+fn reason(rule: &PermissionRule) -> &'static str {
+    if is_shell(rule) && is_risky(rule) {
+        crate::card::command_risk(rule).1
+    } else {
+        ""
+    }
+}
+
 /// The permissions `allowctl revoke` can offer, riskiest first. The same one in
 /// two files is one choice. Folders that are gone are left to `allowctl tidy`.
 pub fn choices(report: &ScanReport) -> Vec<(String, Vec<&PermissionRule>)> {
@@ -737,7 +826,15 @@ pub fn choices(report: &ScanReport) -> Vec<(String, Vec<&PermissionRule>)> {
         .filter(|rule| !matches!(rule.pool.as_str(), "core" | "plugin"))
         .filter(|rule| !crate::card::is_gone(rule))
         .collect();
-    rules.sort_by_key(|rule| (std::cmp::Reverse(rule.risk.level.rank()), rule.agent));
+    // Then the ones with a known reason, before others that rank the same.
+    rules.sort_by_key(|rule| {
+        (
+            !is_risky(rule),
+            std::cmp::Reverse(rule.risk.level.rank()),
+            reason(rule).is_empty(),
+            rule.agent,
+        )
+    });
     let mut choices: Vec<(String, Vec<&PermissionRule>)> = Vec::new();
     for rule in rules {
         let what = if rule.pool == "trust_level" {
@@ -745,7 +842,10 @@ pub fn choices(report: &ScanReport) -> Vec<(String, Vec<&PermissionRule>)> {
         } else {
             permission(rule)
         };
-        let text = format!("{}: {what}", short_name(rule.agent));
+        let mut text = format!("{}: {what}", short_name(rule.agent));
+        if !reason(rule).is_empty() {
+            text = format!("{text} ({})", reason(rule));
+        }
         match choices
             .iter_mut()
             .find(|(_, known)| same_permission(known[0], rule))

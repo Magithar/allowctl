@@ -391,13 +391,13 @@ fn undo_does_not_call_a_single_permission_change_off() {
 
     let undone = stdout(&fixture.run_ok(&["undo", "--yes"]));
     assert!(
-        undone.contains("An earlier change (1 permission) is still in place."),
+        undone.contains("Another change (tidy 1 folder) is still in place."),
         "{undone}"
     );
     let undone = stdout(&fixture.run_ok(&["undo", "--yes", "--details"]));
     assert!(
-        undone.contains("(1 permission)\n")
-            && undone.contains("An earlier change (1 permission) has not been undone.")
+        undone.contains("(tidy 1 folder)\n")
+            && undone.contains("Another change (ask first: find) has not been undone.")
             && !undone.contains("(off)"),
         "{undone}"
     );
@@ -2753,11 +2753,11 @@ fn repeated_restore_unwinds_chained_profiles_then_stops() {
     fixture.run_ok(&["off", "--all", "--yes"]);
 
     let first = fixture.run_ok(&["restore", "--yes"]);
-    assert!(stdout(&first).contains("An earlier change (readonly)"));
+    assert!(stdout(&first).contains("Another change (readonly)"));
     assert_eq!(fs::read(fixture.claude_settings()).unwrap(), readonly);
 
     let second = fixture.run_ok(&["restore", "--yes"]);
-    assert!(!stdout(&second).contains("An earlier change"));
+    assert!(!stdout(&second).contains("Another change"));
     assert_eq!(
         fs::read_to_string(fixture.claude_settings()).unwrap(),
         CLAUDE_DEMO
@@ -2772,44 +2772,152 @@ fn repeated_restore_unwinds_chained_profiles_then_stops() {
     assert!(stderr(&third).contains("nothing left to undo"));
 }
 
+/// The first change here is one the later `off` relies on, so taking only it back
+/// would loosen `off`.
 #[test]
-fn restoring_the_first_snapshot_skips_later_ones_but_keeps_manual_edits() {
-    for manual_edit in [false, true] {
-        let fixture = Fixture::new();
-        fixture.write_claude(CLAUDE_DEMO);
-        fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
-        let snapshot = fixture.snapshots()[0]
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        if manual_edit {
-            let mut claude: Value =
-                serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap())
-                    .unwrap();
-            claude["model"] = Value::from("my-edit");
-            fixture.write_claude(&claude.to_string());
-        }
-        fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
-        let before = fs::read_to_string(fixture.claude_settings()).unwrap();
+fn undoing_an_older_change_never_loosens_a_later_one() {
+    let fixture = Fixture::new();
+    fixture.write_claude(CLAUDE_BYPASS);
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    let first = snapshot_ids(&fixture)[0].clone();
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let locked = fs::read_to_string(fixture.claude_settings()).unwrap();
 
-        let restore = fixture.run(&["restore", "--snapshot", &snapshot, "--yes"]);
-        let after = fs::read_to_string(fixture.claude_settings()).unwrap();
-        if manual_edit {
-            assert!(stdout(&restore).contains("were kept"));
-            assert_ne!(after, before);
-            let after: Value = serde_json::from_str(&after).unwrap();
-            let mut expected: Value = serde_json::from_str(CLAUDE_DEMO).unwrap();
-            expected["model"] = Value::from("my-edit");
-            assert_eq!(after, expected);
-        } else {
-            assert!(restore.status.success(), "{}", stderr(&restore));
-            assert_eq!(after, CLAUDE_DEMO);
-        }
-        // The later `off` was undone along with it.
-        let again = fixture.run(&["restore", "--yes"]);
-        assert!(stderr(&again).contains("nothing left to undo"));
+    let refused = fixture.run(&["undo", "--snapshot", &first, "--yes"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("A later change (off) is still in place"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.claude_settings()).unwrap(),
+        locked
+    );
+    fixture.run_ok(&["verify"]);
+
+    // By force it goes back anyway, and says what that cost.
+    let forced = stdout(&fixture.run_ok(&["undo", "--snapshot", &first, "--force", "--yes"]));
+    assert!(
+        forced.contains("overwrote a later change (off)"),
+        "{forced}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.claude_settings()).unwrap(),
+        CLAUDE_BYPASS
+    );
+    assert!(stderr(&fixture.run(&["undo", "--yes"])).contains("nothing left to undo"));
+}
+
+/// What modBOARD's undo buttons do.
+#[test]
+fn undoing_one_change_leaves_a_later_lock_in_place() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"permissions":{"allow":["Bash(find:*)","Bash(ls:*)"]}}"#);
+    let codex = format!(
+        "[projects.\"{}/gone\"]\ntrust_level = \"trusted\"\n",
+        escaped(&fixture.project)
+    );
+    fixture.write_codex(&codex);
+    let id = id_shown_as(&fixture, "Bash(find:*)");
+    let asked = fixture.json(&["revoke", "--ask", "--grant", &id, "--yes", "--json"]);
+    let tidied = fixture.json(&["tidy", "--yes", "--json"]);
+    fixture.run_ok(&["readonly", "--yes"]);
+
+    for change in [&asked, &tidied] {
+        let snapshot = change["snapshot_id"].as_str().unwrap();
+        let undone = stdout(&fixture.run_ok(&["undo", "--snapshot", snapshot, "--yes"]));
+        assert!(
+            undone.contains("Another change (readonly) is still in place"),
+            "{undone}"
+        );
+        // allowctl's own later change is not somebody's edit.
+        assert!(!undone.contains("edits made since"), "{undone}");
+        assert!(stdout(&fixture.run_ok(&["verify"])).contains("PASS"));
+        let again = fixture.run(&["undo", "--snapshot", snapshot, "--yes"]);
+        assert!(stderr(&again).contains("already undone"));
     }
+    assert!(fs::read_to_string(fixture.codex_config())
+        .unwrap()
+        .contains("/gone"));
+
+    fixture.run_ok(&["undo", "--yes"]);
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.claude_settings()).unwrap()).unwrap();
+    let allow = claude["permissions"]["allow"].as_array().unwrap();
+    assert_eq!(allow.len(), 2, "{claude}");
+    assert!(claude["permissions"].get("deny").is_none(), "{claude}");
+    let codex = fs::read_to_string(fixture.codex_config()).unwrap();
+    assert!(
+        codex.contains("/gone") && !codex.contains("sandbox_mode"),
+        "{codex}"
+    );
+}
+
+/// The copies can hold secrets, so they go once nothing needs them.
+#[test]
+fn undo_deletes_the_saved_copies_it_no_longer_needs() {
+    let fixture = Fixture::new();
+    fixture.write_claude(r#"{"env":{"KEY":"hunter2"},"permissions":{"allow":["Bash"]}}"#);
+    fixture.run_ok(&["readonly", "--agent", "claude", "--yes"]);
+    fixture.run_ok(&["off", "--agent", "claude", "--yes"]);
+    let kept = |fixture: &Fixture| {
+        fixture
+            .snapshots()
+            .iter()
+            .filter(|snapshot| snapshot.join("files").is_dir())
+            .count()
+    };
+    assert_eq!(kept(&fixture), 2);
+    fixture.run_ok(&["undo", "--yes"]);
+    assert_eq!(kept(&fixture), 1);
+    fixture.run_ok(&["undo", "--yes"]);
+    assert_eq!(kept(&fixture), 0);
+}
+
+#[test]
+fn a_change_to_a_shared_project_file_says_so() {
+    let fixture = Fixture::new();
+    fixture.write_claude("{}");
+    fs::create_dir_all(fixture.project.join(".claude")).unwrap();
+    fs::write(
+        fixture.project.join(".claude/settings.json"),
+        "{\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(make:*)\"\n        ]\n    }\n}\n",
+    )
+    .unwrap();
+    let id = id_shown_as(&fixture, "Bash(make:*)");
+    let plan = stdout(&fixture.run_ok(&["revoke", "--grant", &id, "--yes"]));
+    assert!(plan.contains("is part of this project"), "{plan}");
+    // Its layout stays, so the difference in git is only the change.
+    let text = fs::read_to_string(fixture.project.join(".claude/settings.json")).unwrap();
+    assert!(
+        text.contains("\n    \"permissions\": {\n        \"allow\""),
+        "{text}"
+    );
+}
+
+fn id_shown_as(fixture: &Fixture, display: &str) -> String {
+    let scan = fixture.json(&["scan", "--json"]);
+    scan["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|agent| agent["permissions"].as_array().unwrap())
+        .find(|rule| rule["display"] == display)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn snapshot_ids(fixture: &Fixture) -> Vec<String> {
+    let mut ids: Vec<String> = fixture
+        .snapshots()
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    ids
 }
 
 #[cfg(unix)]
