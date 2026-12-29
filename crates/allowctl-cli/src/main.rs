@@ -124,14 +124,25 @@ enum Command {
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Remove one permission by id")]
+    #[command(about = "Pick permissions to take away, one by one")]
     Revoke {
         #[arg(
             long = "grant",
-            required = true,
-            help = "Grant id to revoke (repeatable)"
+            help = "Grant id to revoke, instead of picking from a list (repeatable)"
         )]
         grants: Vec<String>,
+        #[arg(
+            long,
+            help = "Ask before each use instead of blocking it (Claude Code's allow rules)"
+        )]
+        ask: bool,
+        #[arg(long, help = "Show the plan without changing anything")]
+        dry_run: bool,
+        #[arg(long, help = "Apply without an interactive confirmation")]
+        yes: bool,
+    },
+    #[command(about = "Stop Codex trusting folders that no longer exist")]
+    Tidy {
         #[arg(long, help = "Show the plan without changing anything")]
         dry_run: bool,
         #[arg(long, help = "Apply without an interactive confirmation")]
@@ -360,22 +371,58 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Revoke {
             grants,
+            ask,
             dry_run,
             yes,
         } => {
-            if grants.is_empty() {
-                return Err(Error::policy("provide at least one --grant id"));
-            }
+            let (grants, ask) = if grants.is_empty() {
+                match pick(&ctx, ask, view)? {
+                    Some(picked) => picked,
+                    None => {
+                        println!("Nothing was changed.");
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+            } else {
+                (grants, ask)
+            };
             apply_policy(
                 &ctx,
                 &store,
                 Profile::Off,
-                Selection::Grants(grants),
+                if ask {
+                    Selection::AskFirst(grants)
+                } else {
+                    Selection::Grants(grants)
+                },
                 None,
                 dry_run,
                 yes,
                 view,
             )
+        }
+        Command::Tidy { dry_run, yes } => {
+            let report = allowctl_policy::scan(&ctx, Some(AgentId::Codex))?;
+            let gone: Vec<String> = report
+                .agents
+                .iter()
+                .flat_map(card::gone_folders)
+                .filter(|rule| rule.controllable)
+                .map(|rule| rule.id.clone())
+                .collect();
+            if gone.is_empty() {
+                if cli.json {
+                    output::print_json(
+                        &serde_json::json!({ "grant_ids": [], "snapshot_id": null }),
+                    )?;
+                } else {
+                    println!("Nothing to tidy: no folder Codex trusts is gone.");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let prepared =
+                allowctl_policy::build_plan(&ctx, &report, Profile::Off, &Selection::Forget(gone))?;
+            apply_prepared(&ctx, &store, &prepared, dry_run, yes, view)
         }
         Command::Verify { agent } => {
             let report = allowctl_policy::verify(&ctx, &store, agent)?;
@@ -419,14 +466,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else if cli.details {
                 print_restore_human(&outcome);
             } else {
-                println!(
-                    "Undone. Your earlier settings are back. {}",
+                say!(
+                    "Undone. Your earlier settings are back{}. {}",
+                    if outcome.merged.is_empty() {
+                        ""
+                    } else {
+                        ", and the edits made since then were kept"
+                    },
                     plain::when_active(&outcome.snapshot.agents)
                 );
-                if let Some(earlier) = &outcome.remaining {
+                if !outcome.kept.is_empty() {
+                    say!(
+                        "Left alone, because they were changed since: {}.",
+                        output::safe(&outcome.kept.join(", "))
+                    );
+                }
+                if let Some(earlier) = &outcome.remaining_name {
                     println!(
                         "An earlier change ({}) is still in place. Run allowctl undo again to undo it.",
-                        earlier.profile
+                        earlier
                     );
                 }
             }
@@ -571,8 +629,7 @@ fn apply_prepared(
     view: View,
 ) -> Result<ExitCode> {
     let json = view.json;
-    // The plain plan describes a whole profile, so selected grants get the full one.
-    let plain = !view.details && prepared.edit.grant_ids.is_none();
+    let plain = !view.details;
 
     if json {
         if dry_run {
@@ -582,10 +639,14 @@ fn apply_prepared(
     } else if plain {
         plain::print_plan(prepared);
         if dry_run && !prepared.edit.actions.is_empty() {
-            println!(
-                "\nDry run only: nothing was changed. See every edit with: allowctl {} --dry-run --details",
-                prepared.edit.profile
-            );
+            if prepared.edit.grant_ids.is_some() {
+                println!("\nDry run only: nothing was changed. To see every edit, add --details");
+            } else {
+                println!(
+                    "\nDry run only: nothing was changed. See every edit with: allowctl {} --dry-run --details",
+                    prepared.edit.profile
+                );
+            }
         }
     } else {
         print_plan_human(prepared, dry_run);
@@ -659,10 +720,10 @@ fn maybe_verify(
     store: &Store,
     outcome: &ApplyOutcome,
 ) -> Result<Option<VerifyReport>> {
-    if store.latest_receipt()?.is_none() {
+    let Some(receipt) = &outcome.receipt else {
         return Ok(None);
-    }
-    allowctl_policy::verify(ctx, store, None)
+    };
+    allowctl_policy::verify_applied(ctx, store, receipt)
         .map(Some)
         .map_err(|error| match &outcome.snapshot {
             Some(snapshot) => {
@@ -679,7 +740,90 @@ fn exit_for_apply(verify: Option<&VerifyReport>) -> ExitCode {
     }
 }
 
-fn confirm(prompt: &str, yes: bool) -> Result<bool> {
+/// Asks which permissions to take away, and whether to block them or have the
+/// agent ask. `None` if the person picks nothing.
+fn pick(ctx: &DiscoveryContext, ask: bool, view: View) -> Result<Option<(Vec<String>, bool)>> {
+    if view.json || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Err(Error::policy(
+            "provide at least one --grant id, from allowctl scan --details; picking from a list needs a terminal",
+        ));
+    }
+    let report = allowctl_policy::scan(ctx, None)?;
+    let choices: Vec<_> = plain::choices(&report)
+        .into_iter()
+        // Only Claude Code can be told to ask.
+        .filter(|(_, rules)| {
+            !ask || rules
+                .iter()
+                .all(|rule| rule.agent == AgentId::ClaudeCode && rule.pool == "allow")
+        })
+        .collect();
+    if choices.is_empty() {
+        say!("There is no permission here that allowctl can take away.");
+        return Ok(None);
+    }
+    say!("Your agents can do this without asking you:\n");
+    for (index, (text, _)) in choices.iter().enumerate() {
+        say!("  {:>2}. {}", index + 1, output::safe(text));
+    }
+    say!();
+    let places = loop {
+        let line =
+            prompt("Which ones do you want to take away? For example 1 or 2-4. Enter to stop:")?;
+        match plain::picked(&line, choices.len()) {
+            Some(places) if places.is_empty() => return Ok(None),
+            Some(places) => break places,
+            None => say!("Type numbers from 1 to {}.", choices.len()),
+        }
+    };
+    let rules: Vec<_> = places
+        .iter()
+        .flat_map(|place| choices[*place].1.iter().copied())
+        .collect();
+    let ids: Vec<String> = rules.iter().map(|rule| rule.id.clone()).collect();
+    if ask {
+        return Ok(Some((ids, true)));
+    }
+    if !rules
+        .iter()
+        .all(|rule| rule.agent == AgentId::ClaudeCode && rule.pool == "allow")
+    {
+        return Ok(Some((ids, false)));
+    }
+    let claude = report
+        .agents
+        .iter()
+        .find(|scan| scan.agent == AgentId::ClaudeCode);
+    if let Some(reason) =
+        claude.and_then(|scan| allowctl_policy::why_claude_would_not_ask(scan, &ids))
+    {
+        say!("Claude Code can only be blocked from this, not told to ask. {reason}.\n");
+        return Ok(Some((ids, false)));
+    }
+    loop {
+        let line = prompt("Should Claude Code ask you each time, or never do it? [ASK/never]")?;
+        match line.trim().to_ascii_lowercase().as_str() {
+            "" | "a" | "ask" => return Ok(Some((ids, true))),
+            "n" | "never" => return Ok(Some((ids, false))),
+            _ => say!("Type ask or never."),
+        }
+    }
+}
+
+/// One line from the terminal. The end of input counts as an empty line.
+fn prompt(question: &str) -> Result<String> {
+    print!("{} ", wrapped(question));
+    std::io::stdout()
+        .flush()
+        .map_err(|error| Error::io(PathBuf::from("<stdout>"), error))?;
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|error| Error::io(PathBuf::from("<stdin>"), error))?;
+    Ok(line)
+}
+
+fn confirm(question: &str, yes: bool) -> Result<bool> {
     if yes {
         return Ok(true);
     }
@@ -688,14 +832,7 @@ fn confirm(prompt: &str, yes: bool) -> Result<bool> {
             "refusing to modify configuration without --yes in a non-interactive session",
         ));
     }
-    print!("{} ", wrapped(&format!("{prompt} [y/N]")));
-    std::io::stdout()
-        .flush()
-        .map_err(|error| Error::io(PathBuf::from("<stdout>"), error))?;
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|error| Error::io(PathBuf::from("<stdin>"), error))?;
+    let line = prompt(&format!("{question} [y/N]"))?;
     Ok(matches!(
         line.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"

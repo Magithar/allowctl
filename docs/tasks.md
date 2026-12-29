@@ -2,7 +2,7 @@
 
 Roadmap for a free, open-source launch. This file is the source of truth for task status; `docs/implementation-plan.md` records the implementation rationale.
 
-Last reconciled: 2026-12-24 (after PR #13)
+Last reconciled: 2026-12-29
 
 ## Strategy
 
@@ -18,8 +18,8 @@ Scope rules for every release:
 | Release | Goal | Status |
 | --- | --- | --- |
 | Baseline | P0 security core (tasks 001–026, 031, 032) | Done |
-| v0.1 | Public developer preview: installable, documented, safe | 17/20 |
-| v0.2 | Broader free integrations | 1/9 |
+| v0.1 | Public developer preview: installable, documented, safe | 19/20 |
+| v0.2 | Broader free integrations | 3/9 |
 | v1.0 | Stable free release | 0/5 |
 | Backlog | Advanced and potential Pro work | Deferred until demand |
 
@@ -49,7 +49,7 @@ P0 · Claude Code, Codex, and OpenCode supported, Gemini CLI preview. Working in
 - [x] **A07 — Edit each configuration file once, whatever path names it.** Found by B06: with HOME reached through a symbolic link (macOS `/var` → `/private/var`) and the working directory at HOME, the user and project Claude settings were one file, planned as two edits, and the second replaced the first. `verify` reported FAIL, so there was no false PASS. Config sources are now deduplicated by file identity in all adapters, and planning and apply refuse two edits to one file.
 
 - [x] **A08 — Fix the pre-release review findings.** (1) An allowed `PowerShell` rule survived `off` and `readonly` with a `PASS`. (2) Invalid settings such as `"allow": "Bash"`, which Claude Code can reject along with the deny rules, passed; they are now refused. (3) `restore` reported a false conflict after a repeated `off`, and could not unwind `readonly` followed by `off`. (4) Command settings such as `statusLine`, and unrecognized tools, passed; they are now `INCOMPLETE`. (5) A closed pipe crashed the CLI. (6) `chrono`, unmaintained, was replaced by `jiff`; CI now runs `cargo audit`. Each code fix has a regression test.
-- [ ] **A09 — Live check of the fixed build in CI.** The weekly workflow had only ever skipped, and named a package that does not exist (`allowctl-cli`), so it could not have built. The name is fixed. Needs the `CLAUDE_CODE_OAUTH_TOKEN` secret, which is not set as of 2026-12-24, and one passing run; until then a green run means the check was skipped. By hand, Claude Code was last checked at 2.1.335 (README compatibility table; the detailed record in `docs/p0-audit.md` stops at 2.1.296).
+- [ ] **A09 — Live check of the fixed build in CI.** The weekly workflow had only ever skipped, and named a package that does not exist (`allowctl-cli`), so it could not have built. The name is fixed. Needs the `CLAUDE_CODE_OAUTH_TOKEN` secret, which is not set as of 2026-12-24, and one passing run; until then the job with real Claude sessions is skipped, and only the scripted check runs. By hand, Claude Code was last checked at 2.1.335 (README compatibility table; the detailed record in `docs/p0-audit.md` stops at 2.1.296).
 
 ### Distribute
 
@@ -64,9 +64,9 @@ P0 · Claude Code, Codex, and OpenCode supported, Gemini CLI preview. Working in
   - Not covered: Windows (built, not run), installing from the npm registry (B09), and Gatekeeper on browser downloads (D02).
 - [x] **B07 — GitHub Release with binaries and checksums.** `release.yml` builds per-target archives (binary, LICENSE, README, CHANGELOG) with `SHA256SUMS`, attests archives and npm tarballs, and creates a draft GitHub Release. The archives were built by the B06 test run; the attestation and draft release steps have not run yet. Attestations require the repository to be public.
 - [x] **B08 — Tags, versioning, and CHANGELOG.** `CHANGELOG.md` added; CI and the release workflow fail if it has no section for the workspace version; release jobs check that the tag matches the version. Tagging `v0.1.0` is part of shipping.
-- [ ] **B09 — Publish to npm and test `npx allowctl`.** Needs the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment. Create the environment, with a required reviewer, before the first publish: GitHub makes a missing one by itself, with no approval step. On a free plan, required reviewers need the repository to be public first.
+- [x] **B09 — Publish to npm and test `npx allowctl`.** 0.1.1 is on npm since 2026-12-25. It needed the `@allowctl` npm org, the `NPM_TOKEN` secret, and the `npm-publish` environment. Create the environment, with a required reviewer, before the first publish: GitHub makes a missing one by itself, with no approval step. On a free plan, required reviewers need the repository to be public first.
 - [x] **B11 — Live Claude Code check on the release candidate.** 2026-10-25, allowctl `453a5d2`, Claude Code 2.1.296: after `readonly`, Write and Bash could not run, including with both bypass flags. `scripts/claude-runtime-check.sh` now saves its token so reruns need no sign-in. Verdict INCOMPLETE from the server policy cache (E05). The check now also tests `off` with the same three sessions and that `restore` returns settings byte for byte; `.github/workflows/claude-runtime-check.yml` runs it weekly and on demand once the `CLAUDE_CODE_OAUTH_TOKEN` secret is set. Live run on `2be0a01`: `off` also held in all three sessions, and restore was byte-identical.
-- [ ] **D01 — Make the repository public and add SECURITY.md.** `SECURITY.md` added. Checked again on 2026-12-25: no secrets or personal paths in the history, the pull requests, or their comments. Making the repository public is an owner decision on timing; private vulnerability reporting must be enabled in the repository settings once it is public.
+- [x] **D01 — Make the repository public and add SECURITY.md.** The repository is public. `SECURITY.md` added. Checked again on 2026-12-25: no secrets or personal paths in the history, the pull requests, or their comments. Making the repository public is an owner decision on timing; private vulnerability reporting must be enabled in the repository settings once it is public.
 - [x] **D02 — Document macOS Gatekeeper for archive downloads.** The macOS binaries are not Developer ID signed, so a browser download is blocked; npm, `curl`, and `gh` downloads are not. The README documents the checksum check and `xattr -d com.apple.quarantine`. Signing and notarization remain a later option.
 
 Not required for v0.1:
@@ -78,7 +78,7 @@ Not required for v0.1:
 
 P1 · Prioritize issues reported by early users over this list.
 
-- [ ] **027 — Interactive grant picker.**
+- [x] **027 — Interactive grant picker.** `allowctl revoke` without `--grant`.
 - [ ] **029 — Managed-policy conflict analysis and override reporting.**
 - [ ] **033 — Slash commands and integrations for Claude Code, Codex, and Gemini CLI.** `allowctl serve` added: a local MCP server with `scan`, `preview`, `restrict`, and `verify`, and no restore. `allowctl setup` connects Claude Code, Codex, and OpenCode in one step. Checked with the real clients on 2026-12-24:
   - Claude Code 2.1.335: connects and lists the tools. In the desktop app, `restrict` stopped at an approval prompt offering only "Allow once", and Deny changed nothing.
@@ -86,9 +86,9 @@ P1 · Prioritize issues reported by early users over this list.
   - OpenCode 2.4.5: `restrict` raised a permission request and changed nothing without an answer. In the desktop app, approving it applied the lock and a file write was then refused.
 
   Still needed: the same check in `bypassPermissions` mode, Gemini CLI, and slash commands.
-- [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.**
+- [ ] **E01 — Verify Gemini CLI against a real install and promote it from preview.** 0.64.0 checked on 2026-12-29 with a scripted model: after `readonly` and after `off`, it could not write a file or run a command, and `undo` gave the settings back exactly. Still needed before promoting it: MCP tools, subagents, and extensions.
 - [ ] **E02 — Reviewed MCP control operations** beyond inventory and blanket denial.
-- [ ] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** Name the residual item and the next step.
+- [x] **E03 — Clearer diagnostics for INCOMPLETE and FAIL.** `FAIL` says what the agent can do again and which command fixes it; `INCOMPLETE` names each residual item.
 - [ ] **E04 — Usability fixes from first feedback.**
 - [x] **E06 — Name unsupported agents instead of ignoring them.** `scan`, `status`, and `verify` list agents found by their default configuration location (Cursor, Copilot CLI, Grok Build, Windsurf, Amp, Goose, Crush, Kiro, Qwen Code, Cline CLI, Continue, Factory Droid, Augment, Aider) and say their permissions were not checked. Existence check only; their files are never opened. Full adapters for these agents are future work, starting with Cursor.
 - [ ] **E05 — Report the Claude server-managed policy cache as residual only when it holds policy.** Today any `~/.claude/remote-settings.json` makes the result INCOMPLETE; a signed-in session can create it with no policy in it (`docs/p0-audit.md`). Candidate for v0.1 if early users hit it.
@@ -96,7 +96,7 @@ P1 · Prioritize issues reported by early users over this list.
 ## v1.0 — Stable free release
 
 - [ ] **F01 — Resolve significant compatibility issues reported by users.**
-- [ ] **F02 — Live regression checks against current agent versions.** Claude Code: weekly workflow added (needs the token secret). Codex: checked by hand with a scripted model on 0.172.0. Still needed: a scheduled Codex check, and Gemini CLI.
+- [ ] **F02 — Live regression checks against current agent versions.** Claude Code and Gemini CLI: checked weekly with a scripted model (`scripts/agent-check.py`), which needs no secret. Real Claude sessions still need the token secret. Codex: checked by hand with a scripted model on 0.172.0. Still needed: a scheduled Codex check.
 - [ ] **F03 — Automated, repeatable release pipeline.** Builds, attestations, npm publish, changelog.
 - [ ] **F04 — Stable command semantics, JSON schema, and exit codes.**
 - [ ] **F05 — Complete documentation of security guarantees and limits.**

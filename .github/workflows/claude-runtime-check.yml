@@ -1,12 +1,14 @@
-# Live Claude Code enforcement check: real `claude -p` sessions try to write a
-# file and run a shell command after `allowctl readonly` and `allowctl off`,
-# including with both bypass flags. The job fails if any restricted session
-# writes, or if the unrestricted control session cannot (an inconclusive run).
+# Live enforcement checks with the real agents, weekly and on demand.
 #
-# Needs the CLAUDE_CODE_OAUTH_TOKEN repository secret, a token from
-# `claude setup-token` on a plan account. Seven Haiku sessions, about $0.01 of
-# plan usage per run. Without the secret, scheduled runs are skipped and manual
-# runs fail.
+# `scripted` needs no account: Claude Code and Gemini CLI talk to a scripted model
+# on the runner, and the job fails if a restricted agent writes a file or runs a
+# command (scripts/agent-check.py).
+#
+# `runtime` does the same with real Claude sessions, including both bypass flags.
+# It needs the CLAUDE_CODE_OAUTH_TOKEN repository secret, a token from
+# `claude setup-token` on a plan account: seven Haiku sessions, about $0.01 of
+# plan usage per run. Without the secret, scheduled runs skip it and manual runs
+# fail.
 name: Claude runtime check
 
 on:
@@ -29,6 +31,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  scripted:
+    name: Real agents, scripted model
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install the agents and the Linux sandbox tools
+        env:
+          CLAUDE_VERSION: ${{ inputs.claude_version || 'latest' }}
+        run: |
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" @google/gemini-cli
+          sudo apt-get update && sudo apt-get install -y bubblewrap socat
+          # Ubuntu 24.04 blocks the namespaces bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Build allowctl
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --release --locked -p allowctl
+      - name: Run the check
+        run: scripts/agent-check.py target/release/allowctl
+
   runtime:
     name: Claude Code enforcement
     runs-on: ubuntu-latest
@@ -42,7 +71,7 @@ jobs:
           if [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]]; then
             echo "present=true" >>"$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set, so nothing was checked. A green run here is a skip, not a pass."
+            echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set, so real Claude sessions were not checked. This job is a skip, not a pass."
             echo "present=false" >>"$GITHUB_OUTPUT"
           else
             echo "::error::Add the CLAUDE_CODE_OAUTH_TOKEN repository secret (a token from claude setup-token)."

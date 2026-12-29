@@ -609,6 +609,7 @@ fn collect_settings(
             );
         }
     }
+    record_sandbox(value, settings);
     if let Some(plugins) = object.get("enabledPlugins").and_then(Value::as_object) {
         *plugin_count += plugins
             .values()
@@ -719,6 +720,19 @@ fn collect_settings(
                     RiskLevel::Medium,
                 ));
             }
+        }
+    }
+}
+
+/// With the sandbox on, Claude Code can be told to run commands without asking.
+/// It asks unless told so, as of 2.1.358 (`scripts/agent-check.py`). Sources are read lowest precedence first, so the last value is the one used.
+fn record_sandbox(value: &Value, settings: &mut BTreeMap<String, String>) {
+    for key in ["enabled", "autoAllowBashIfSandboxed"] {
+        if let Some(on) = value
+            .pointer(&format!("/sandbox/{key}"))
+            .and_then(Value::as_bool)
+        {
+            settings.insert(format!("sandbox.{key}"), on.to_string());
         }
     }
 }
@@ -1117,6 +1131,14 @@ fn normalize_mcp_server_name(name: &str) -> String {
         .collect()
 }
 
+/// Whether one Claude Code rule allows everything another does.
+pub fn rule_covers(broad: &PermissionRule, narrow: &PermissionRule) -> bool {
+    let same_tool = broad.tool.eq_ignore_ascii_case(&narrow.tool)
+        // An Edit rule is about every tool that changes files.
+        || (broad.tool.eq_ignore_ascii_case("edit") && crate::risk::is_write_tool(&narrow.tool));
+    same_tool && specifier_covers(broad.specifier.as_deref(), narrow.specifier.as_deref())
+}
+
 fn specifier_covers(deny: Option<&str>, allow: Option<&str>) -> bool {
     let Some(deny) = deny else {
         return true;
@@ -1255,7 +1277,7 @@ fn plan_claude(
             .filter(|rule| should_remove_for_profile(rule, profile))
             .cloned()
             .collect(),
-        Selection::Grants(_) => selected
+        Selection::Grants(_) | Selection::AskFirst(_) | Selection::Forget(_) => selected
             .iter()
             .filter(|rule| {
                 writable
@@ -1315,7 +1337,7 @@ fn plan_claude(
                 deny_rules.insert(rule.raw.clone());
             }
         }
-    } else {
+    } else if matches!(selection, Selection::Grants(_)) {
         for rule in &selected {
             if rule.pool == "additional_directories" {
                 continue;
@@ -1337,7 +1359,7 @@ fn plan_claude(
 
     let remove_additional = match selection {
         Selection::All => profile == Profile::Off,
-        Selection::Grants(_) => selected
+        Selection::Grants(_) | Selection::AskFirst(_) | Selection::Forget(_) => selected
             .iter()
             .any(|rule| rule.pool == "additional_directories"),
     };

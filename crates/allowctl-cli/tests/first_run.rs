@@ -235,7 +235,7 @@ fn status_card_gives_each_problem_a_fix() {
         problems(&card),
         [
             "review: Claude can run 2 risky commands without asking (find and nohup) > type /permissions in Claude Code",
-            "tidy: Codex still trusts a folder that is gone () > remove it from Codex's config.toml",
+            "tidy: Codex still trusts a folder that is gone () > run allowctl tidy",
         ]
     );
     assert_eq!(fact(&card, "Claude", "Commands"), "ls, find and nohup");
@@ -501,7 +501,10 @@ fn awkward_rules_still_read_like_sentences() {
         text.contains("! Run certain commands: nohup, and others"),
         "{text}"
     );
-    assert!(text.contains("- Run certain commands: git, ls"), "{text}");
+    assert!(
+        text.contains("- Run certain commands: git status, ls"),
+        "{text}"
+    );
     assert_eq!(text.matches("Read files in /tmp\n").count(), 1, "{text}");
     assert!(text.contains("Change files in src\n"), "{text}");
 }

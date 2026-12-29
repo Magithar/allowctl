@@ -638,13 +638,19 @@ impl fmt::Display for Profile {
 pub enum Selection {
     All,
     Grants(Vec<String>),
+    /// Take these allow rules away and add nothing, so the agent asks again.
+    AskFirst(Vec<String>),
+    /// Drop Codex's trust in these folders, which no longer exist.
+    Forget(Vec<String>),
 }
 
 impl Selection {
     pub fn includes(&self, rule: &PermissionRule) -> bool {
         match self {
             Selection::All => true,
-            Selection::Grants(ids) => ids.iter().any(|id| id == &rule.id),
+            Selection::Grants(ids) | Selection::AskFirst(ids) | Selection::Forget(ids) => {
+                ids.iter().any(|id| id == &rule.id)
+            }
         }
     }
 }
@@ -732,6 +738,8 @@ pub enum Check {
         #[serde(default)]
         priority: Option<i64>,
     },
+    /// None of these folders is trusted in Codex's config.
+    CodexFoldersNotTrusted { path: PathBuf, folders: Vec<Needle> },
     /// A deny in an OpenCode file's `policies` that no later entry lifts.
     OpencodePolicyDenies {
         path: PathBuf,
@@ -750,12 +758,18 @@ impl Check {
             | Check::TomlPathEquals { path, .. }
             | Check::TomlArrayExcludes { path, .. }
             | Check::TomlRuleContains { path, .. }
+            | Check::CodexFoldersNotTrusted { path, .. }
             | Check::OpencodePolicyDenies { path, .. } => path,
         }
     }
 
     pub fn describe(&self) -> String {
         match self {
+            Check::CodexFoldersNotTrusted { path, folders } => format!(
+                "{} trusts none of {} folder(s) that were gone",
+                path.display(),
+                folders.len()
+            ),
             Check::JsonValueEquals {
                 path,
                 pointer,
@@ -853,6 +867,8 @@ pub struct EditPlan {
     pub warnings: Vec<String>,
     pub skipped: Vec<SkippedAccess>,
     pub grant_ids: Option<Vec<String>>,
+    /// The selected grants go back to asking; nothing is denied.
+    pub label: Option<&'static str>,
     pub target_agents: Option<Vec<AgentId>>,
     pub already_compliant: bool,
 }
@@ -867,6 +883,7 @@ impl EditPlan {
             warnings: Vec::new(),
             skipped: Vec::new(),
             grant_ids: None,
+            label: None,
             target_agents: None,
             already_compliant: true,
         }

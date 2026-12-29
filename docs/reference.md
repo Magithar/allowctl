@@ -20,7 +20,7 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 - Labels access it cannot control: OAuth credentials, live sessions, hooks, plugins, runtime flags, and the dynamic tool surface of MCP servers.
 - Produces a dry-run plan before any edit.
 - Takes an owner-only snapshot, changes only the files in the plan, verifies the result, and writes an audit trail.
-- Restores the snapshot, with conflict detection and an explicit `--force` override.
+- Restores the snapshot and keeps edits made since, with an explicit `--force` override where it can't.
 
 `allowctl` needs no login, token, API key, or network access: every command reads and edits local configuration only.
 
@@ -37,9 +37,10 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 | `mcp [--agent <id>] [--json]` | Inventory MCP servers with enabled, disabled, or blocked status. |
 | `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
 | `readonly` | Preserve reads and network; deny shell, writes, delegation, MCP, and sandbox escalation. |
-| `revoke --grant <id>` | Revoke only the selected grant(s). Repeat `--grant`. |
-| `verify [--agent <id>] [--json]` | Re-evaluate saved checks and rescan for remaining modeled access, for the agents the last operation targeted. |
-| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot, refusing to overwrite unrelated edits unless forced. Without `--snapshot`, undoes the latest change not yet undone. Alias: `undo`. |
+| `revoke [--grant <id>]` | Pick permissions to take away from a numbered list, or name them with `--grant` (repeatable), which scripts must do. They are also denied. With `--ask`, Claude Code asks before each use instead: its allow rules are taken away and nothing is denied. It refuses if Claude Code would still not ask, because of a broader rule, the permission mode, or a sandbox set to allow commands. |
+| `tidy [--dry-run] [--yes]` | Stop Codex trusting folders that no longer exist. Folders on a disk that may only be unplugged are kept. |
+| `verify [--agent <id>] [--json]` | Check every change you have not undone: re-evaluate its saved checks and rescan for remaining modeled access. A later `off` or `readonly` replaces an earlier one for the same agent. |
+| `restore [--snapshot <id>] [--force] [--yes]` | Restore a snapshot. In a file edited since, only allowctl's own changes are taken back; a setting that both changed keeps the newer value, and is named. If the edits can't be told apart (the file no longer parses, or the snapshot is from 0.1.1 or older), nothing is changed unless forced, which discards them. Without `--snapshot`, undoes the latest change not yet undone. Alias: `undo`. |
 | `diff [--json]` | Compare the two most recent scans. Agents that only one of them covered, for example after `--agent`, are named but not compared. |
 | `setup [--agent <id>] [--yes]` | Connect allowctl to Claude Code, Codex, and OpenCode as an MCP server. |
 | `serve` | Run a local MCP server so an agent can scan, preview, and, with your approval, restrict. See [Use it from your agent](#use-it-from-your-agent). |
@@ -55,7 +56,7 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 
 In a script or any other non-interactive session, changes need `--yes`, for example `allowctl off --yes`.
 
-When a grant target is used, `verify` checks only the selected grants and does not report unrelated permissions as violations.
+When only grants were revoked, `verify` checks only those, says so, and does not report unrelated permissions as violations. With `off` or `readonly` also in place, it checks both. Right after a change, allowctl checks that change alone; `allowctl verify` checks them all.
 
 ## Use it from your agent
 
@@ -192,10 +193,10 @@ How far each agent has been tested. "Fixture-tested" means the adapter passes th
 
 | Agent | Status | Last tested version | Evidence |
 | --- | --- | --- | --- |
-| Claude Code | Supported | 2.1.335 (2026-12-24) | A live runtime check on macOS (also passed on 2.1.296, 2026-10-25): after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](p0-audit.md#058-claude-code-runtime-enforcement-test)) |
+| Claude Code | Supported | 2.1.358 (2026-12-29) | With a scripted local model on 2.1.358 (`scripts/agent-check.py`): the same results as below for `readonly`, `off`, and `bypassPermissions`, and `revoke --ask` made it ask. With real sessions on 2.1.335 (2026-12-24): a live runtime check on macOS (also passed on 2.1.296, 2026-10-25): after `readonly` and after `off`, real `Write` and `Bash` calls could not run, including with `bypassPermissions` and `--dangerously-skip-permissions`; `restore` returned settings byte for byte ([p0-audit 058](p0-audit.md#058-claude-code-runtime-enforcement-test)) |
 | OpenAI Codex | Supported | 0.172.0 (2026-12-24) | The real program on macOS, driven by a scripted local model: after `readonly` and after `off`, file writes, a patch, command network access, and an MCP tool were all refused, also with a trusted project that allowed everything (locked from inside that project). A request to leave the sandbox went to the user, and declining it changed nothing. On 0.155.1 only the effective sandbox was checked, for each config layer ([p0-audit 057](p0-audit.md#057-codex-layers-requirements-profiles-web_search)) |
 | OpenCode | Supported from 2.2.3 | 2.4.5 (2026-12-24) | The real program on macOS, driven by a scripted local model with `--auto`: after `readonly` and after `off`, file writes, edits, commands, subagents, and an MCP tool were all refused. The `readonly` run used a project whose own settings allowed everything; `undo` returned the file byte for byte. OpenCode 1.x was not run; see [OpenCode](#opencode) |
-| Gemini CLI | Preview | — | Fixture-tested only. Not yet checked against a real Gemini CLI install |
+| Gemini CLI | Preview | 0.64.0 (2026-12-29) | The real program on macOS, driven by a scripted local model (`scripts/agent-check.py`): after `readonly` and after `off`, file writes and commands were refused, and `undo` returned the settings byte for byte. MCP tools, subagents, and extensions were not run |
 
 Agent configuration formats change between releases. Newer versions than those listed may add settings that allowctl does not model; those should surface as `INCOMPLETE` or `FAIL`, never `PASS`. Please report any version that behaves differently.
 

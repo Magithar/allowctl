@@ -53,7 +53,7 @@ built-in web search. Do not tell the user that Codex cannot run commands.
 
 `revoke --grant` is narrower than a profile. It removes the selected grants but does
 not stop a new equivalent grant from being added later. Verify checks only the
-selected grants in that case.
+selected grants, unless a profile is also in force.
 
 ## Residual access
 

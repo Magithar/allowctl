@@ -8,6 +8,9 @@ use crate::fsutil;
 use crate::id::new_id;
 use crate::models::{AgentId, Check, Profile, ScanReport, SCHEMA_VERSION};
 
+/// How many saved scans to keep.
+const KEPT_SCANS: usize = 10;
+
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
@@ -154,6 +157,13 @@ impl Store {
             .map_err(|error| Error::state(format!("cannot serialize scan: {error}")))?;
         fsutil::write_private(&path, &bytes)?;
         fsutil::write_private(&dir.join("latest.json"), &bytes)?;
+        // `diff` needs two. Another allowctl may be tidying up too, so one that is
+        // gone already, or can't be removed, is no reason to fail.
+        let mut scans = record_paths(&dir)?;
+        scans.sort();
+        for old in scans.iter().rev().skip(KEPT_SCANS) {
+            let _ = fs::remove_file(old);
+        }
         Ok(path)
     }
 
@@ -191,7 +201,8 @@ impl Store {
         Ok(reports)
     }
 
-    /// Store the current content of each file, with the hash about to replace it.
+    /// Store the current content of each file, and the content about to replace it.
+    /// With both, an undo can tell allowctl's change from edits made later.
     pub fn create_snapshot(
         &self,
         operation_id: &str,
@@ -209,7 +220,7 @@ impl Store {
 
         let mut files = Vec::new();
         let mut warnings = Vec::new();
-        for (index, (path, planned_hash)) in planned.iter().enumerate() {
+        for (index, (path, after)) in planned.iter().enumerate() {
             if fsutil::is_symlink(path) {
                 return Err(Error::unsafe_path(
                     path,
@@ -217,6 +228,7 @@ impl Store {
                 ));
             }
             let stored_name = format!("{index:03}.bin");
+            fsutil::write_private(&files_dir.join(after_name(&stored_name)), after.as_bytes())?;
             let exists = path.exists();
             let (sha256, mode, len) = if exists {
                 let bytes = fsutil::read_bytes(path)?;
@@ -233,7 +245,7 @@ impl Store {
                 sha256,
                 mode,
                 len,
-                planned_hash: Some(planned_hash.clone()),
+                planned_hash: Some(fsutil::sha256_hex(after.as_bytes())),
             });
         }
 
@@ -408,6 +420,35 @@ impl Store {
         Ok(bytes)
     }
 
+    /// What the operation wrote to `file`. `None` in a snapshot from a version
+    /// that did not keep it.
+    pub fn snapshot_after(
+        &self,
+        snapshot: &Snapshot,
+        file: &SnapshotFile,
+    ) -> Result<Option<String>> {
+        if !safe_component(&snapshot.id) || !safe_component(&file.stored_name) {
+            return Err(Error::unsafe_path(
+                &file.path,
+                "snapshot manifest contains an unsafe stored path",
+            ));
+        }
+        let path = self
+            .snapshots_dir()
+            .join(&snapshot.id)
+            .join("files")
+            .join(after_name(&file.stored_name));
+        if fsutil::is_symlink(&path) {
+            return Err(Error::unsafe_path(
+                &path,
+                "refusing to restore from a symlinked snapshot file",
+            ));
+        }
+        // A damaged one is as good as none: the undo then stops at the edits.
+        Ok(fsutil::read_optional_string(&path)?
+            .filter(|text| file.planned_hash == Some(fsutil::sha256_hex(text.as_bytes()))))
+    }
+
     pub fn save_receipt(&self, receipt: &AppliedReceipt) -> Result<PathBuf> {
         let dir = self.applied_dir();
         fsutil::secure_dir(&dir)?;
@@ -429,6 +470,36 @@ impl Store {
         self.read_all(&self.applied_dir())
     }
 
+    /// The change that took `snapshot`, in words: its profile, or how many single
+    /// permissions it covered. Those are recorded under a profile nobody chose.
+    pub fn change_name(&self, snapshot: &Snapshot) -> Result<String> {
+        let grants = self
+            .receipts()?
+            .into_iter()
+            .find(|receipt| receipt.snapshot_id == snapshot.id)
+            .and_then(|receipt| receipt.grant_ids);
+        Ok(match grants.map(|ids| ids.len()) {
+            None => snapshot.profile.to_string(),
+            Some(1) => "1 permission".to_string(),
+            Some(count) => format!("{count} permissions"),
+        })
+    }
+
+    /// The changes that nobody has undone, newest first. Unlike `receipts`, a
+    /// damaged receipt is an error: leaving it out would hide a restriction.
+    pub fn changes_in_force(&self) -> Result<Vec<AppliedReceipt>> {
+        let restores: Vec<RestoreReceipt> = self.read_all(&self.restores_dir())?;
+        let mut changes = Vec::new();
+        for path in record_paths(&self.applied_dir())? {
+            let receipt: AppliedReceipt = self.read_json_required(&path)?;
+            if !restores.iter().any(|restore| undoes(restore, &receipt)) {
+                changes.push(receipt);
+            }
+        }
+        changes.sort_by(|a, b| applied_at(b).cmp(applied_at(a)));
+        Ok(changes)
+    }
+
     pub fn save_restore(&self, receipt: &RestoreReceipt) -> Result<PathBuf> {
         let dir = self.restores_dir();
         fsutil::secure_dir(&dir)?;
@@ -447,21 +518,10 @@ impl Store {
     }
 
     fn read_all<T: for<'de> Deserialize<'de>>(&self, dir: &Path) -> Result<Vec<T>> {
-        if !dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let mut items = Vec::new();
-        for entry in fs::read_dir(dir).map_err(|error| Error::io(dir, error))? {
-            let path = entry.map_err(|error| Error::io(dir, error))?.path();
-            let is_record = path.extension().is_some_and(|ext| ext == "json")
-                && path.file_name().is_some_and(|name| name != "latest.json");
-            if is_record {
-                if let Ok(item) = self.read_json_required(&path) {
-                    items.push(item);
-                }
-            }
-        }
-        Ok(items)
+        Ok(record_paths(dir)?
+            .iter()
+            .filter_map(|path| self.read_json_required(path).ok())
+            .collect())
     }
 
     fn read_json_optional<T: for<'de> Deserialize<'de>>(&self, path: &Path) -> Result<Option<T>> {
@@ -479,6 +539,10 @@ impl Store {
     }
 }
 
+fn after_name(stored_name: &str) -> String {
+    format!("{stored_name}.after")
+}
+
 impl SnapshotFile {
     fn prefix_is_sensitive(&self) -> bool {
         self.existed
@@ -488,6 +552,45 @@ impl SnapshotFile {
 /// The timestamp part of an id from `new_id`, comparable across prefixes.
 fn id_time(id: &str) -> &str {
     id.split_once('-').map_or(id, |(_, rest)| rest)
+}
+
+/// Every record in `dir`, without the copy of the latest one.
+fn record_paths(dir: &Path) -> Result<Vec<PathBuf>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|error| Error::io(dir, error))? {
+        let path = entry.map_err(|error| Error::io(dir, error))?.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && path.file_name().is_some_and(|name| name != "latest.json")
+        {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// When a change was made. One that wrote nothing has no snapshot.
+fn applied_at(receipt: &AppliedReceipt) -> &str {
+    if receipt.snapshot_id.is_empty() {
+        id_time(&receipt.operation_id)
+    } else {
+        id_time(&receipt.snapshot_id)
+    }
+}
+
+/// Whether `restore` put back files as they were before this change.
+fn undoes(restore: &RestoreReceipt, change: &AppliedReceipt) -> bool {
+    let restored = |path: &Path| restore.files.iter().any(|done| done.path == path);
+    id_time(&restore.id) > applied_at(change)
+        && id_time(&restore.snapshot_id) <= applied_at(change)
+        && if change.snapshot_id.is_empty() {
+            // It found everything in place already, thanks to what was undone.
+            change.checks.iter().any(|check| restored(check.path()))
+        } else {
+            change.files.iter().all(|file| restored(&file.path))
+        }
 }
 
 fn matches_disk(snapshot: &Snapshot) -> Result<bool> {

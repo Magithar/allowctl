@@ -775,6 +775,8 @@ fn plan_opencode(
                 return Ok(plan);
             }
         }
+        // Claude Code only (build_plan checks); never a denial here.
+        Selection::AskFirst(_) | Selection::Forget(_) => return Ok(plan),
     }
     for rule in &selected {
         if rule.pool == "mcp_server" {

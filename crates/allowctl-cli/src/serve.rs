@@ -421,7 +421,11 @@ fn restrict_tool(arguments: &Value) -> Result<Value> {
         .as_ref()
         .map(|snapshot| crate::plain::when_active(&snapshot.agents));
     let snapshot = outcome.snapshot.map(|snapshot| snapshot.id);
-    let report = allowctl_policy::verify(&ctx, &store, None).map_err(|error| match &snapshot {
+    let report = match &outcome.receipt {
+        Some(receipt) => allowctl_policy::verify_applied(&ctx, &store, receipt),
+        None => allowctl_policy::verify(&ctx, &store, None),
+    }
+    .map_err(|error| match &snapshot {
         Some(id) => allowctl_policy::applied_but("they could not be verified", id, &error),
         None => error,
     })?;
@@ -452,7 +456,9 @@ fn verification(report: &VerifyReport) -> Value {
     };
     json!({
         "result": result,
-        "profile": report.profile.as_str(),
+        // Null when only selected permissions were checked: no profile is in force.
+        "profile": report.grant_ids.is_none().then(|| report.profile.as_str()),
+        "only_selected_permissions_checked": report.grant_ids.is_some(),
         "agents_checked": report.scan.installed_agents()
             .map(|scan| scan.agent.as_str()).collect::<Vec<_>>(),
         "failed_checks": report.checks.iter().filter(|check| !check.passed)

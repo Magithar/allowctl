@@ -1,3 +1,5 @@
+mod merge;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -9,8 +11,8 @@ use allowctl_core::discovery::DiscoveryContext;
 use allowctl_core::fsutil;
 use allowctl_core::id::{new_id, now_rfc3339};
 use allowctl_core::models::{
-    AgentId, AgentScan, Check, EditPlan, Effect, PolicyViolation, Profile, RiskLevel, ScanReport,
-    Selection, UnknownAccess, SCHEMA_VERSION,
+    AgentId, AgentScan, Check, EditPlan, Effect, PermissionRule, PolicyViolation, Profile,
+    RiskLevel, ScanReport, Selection, UnknownAccess, SCHEMA_VERSION,
 };
 use allowctl_core::state::{
     audit_event, AppliedFile, AppliedReceipt, RestoreReceipt, Snapshot, Store,
@@ -20,6 +22,8 @@ use allowctl_core::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct PreparedPlan {
     pub operation_id: String,
+    /// The permissions it takes away, unless it applies a whole profile.
+    pub selected: Vec<PermissionRule>,
     pub edit: EditPlan,
 }
 
@@ -36,18 +40,25 @@ pub struct CheckResult {
     pub description: String,
     pub passed: bool,
     pub detail: String,
+    /// The agents whose settings it is about, where known.
+    pub agents: Vec<AgentId>,
 }
 
 #[derive(Debug, Clone)]
 pub struct VerifyReport {
     pub operation_id: String,
+    /// Every change that was checked, newest first.
+    pub operations: Vec<String>,
     pub profile: Profile,
     pub snapshot_id: String,
+    /// Set when only selected grants were checked, not a whole profile.
     pub grant_ids: Option<Vec<String>>,
     pub checks: Vec<CheckResult>,
     pub violations: Vec<PolicyViolation>,
     pub scan: ScanReport,
     pub failures: usize,
+    /// Every change was undone, so nothing is meant to be in place.
+    pub undone: bool,
 }
 
 impl VerifyReport {
@@ -84,8 +95,15 @@ impl VerifyReport {
 pub struct RestoreOutcome {
     pub receipt: RestoreReceipt,
     pub snapshot: Snapshot,
+    /// Files that were edited since, with those edits kept.
+    pub merged: Vec<PathBuf>,
+    /// Settings changed both by allowctl and since, left at the newer value.
+    pub kept: Vec<String>,
     /// The next earlier snapshot a plain `restore` would undo, if any.
     pub remaining: Option<Snapshot>,
+    /// What this undid and what `remaining` would, in words.
+    pub undone_name: String,
+    pub remaining_name: Option<String>,
 }
 
 pub fn scan(ctx: &DiscoveryContext, agent: Option<AgentId>) -> Result<ScanReport> {
@@ -113,11 +131,28 @@ pub fn build_plan(
     profile: Profile,
     selection: &Selection,
 ) -> Result<PreparedPlan> {
+    if let Selection::AskFirst(ids) = selection {
+        can_ask_first(report, ids)?;
+    }
+    if let Selection::Forget(ids) = selection {
+        can_forget(report, ids)?;
+    }
+    let only = match selection {
+        Selection::AskFirst(_) => Some(AgentId::ClaudeCode),
+        Selection::Forget(_) => Some(AgentId::Codex),
+        Selection::All | Selection::Grants(_) => None,
+    };
     let mut merged = EditPlan::new(AgentId::ClaudeCode, profile);
     merged.agents.clear();
     let mut installed = 0usize;
 
-    for scan in report.agents.iter().filter(|agent| agent.installed) {
+    for scan in report
+        .agents
+        .iter()
+        .filter(|agent| agent.installed)
+        // Asking and forgetting are each about one agent; the rest is left alone.
+        .filter(|agent| only.is_none_or(|only| agent.agent == only))
+    {
         installed += 1;
         let adapter = adapter_for(scan.agent);
         let plan = adapter.plan(ctx, scan, profile, selection)?;
@@ -164,14 +199,158 @@ pub fn build_plan(
             ));
         }
         merged.grant_ids = Some(ids.clone());
+    } else if let Selection::AskFirst(ids) = selection {
+        merged.grant_ids = Some(ids.clone());
+        merged.label = Some("ask first");
+    } else if let Selection::Forget(ids) = selection {
+        // A linked config.toml, say: never report that as done.
+        if merged.actions.is_empty() {
+            return Err(Error::policy(
+                "Codex's config.toml can't be changed by allowctl; nothing was changed",
+            ));
+        }
+        merged.grant_ids = Some(ids.clone());
+        merged.label = Some("tidy");
     } else {
         merged.target_agents = Some(report.agents.iter().map(|scan| scan.agent).collect());
     }
 
     Ok(PreparedPlan {
         operation_id: new_id("op"),
+        selected: match selection {
+            Selection::All => Vec::new(),
+            _ => report
+                .grants()
+                .filter(|rule| selection.includes(rule))
+                .cloned()
+                .collect(),
+        },
         edit: merged,
     })
+}
+
+/// Every grant must be one that asking can replace, or nothing is changed: a
+/// part of what was asked for would read as all of it.
+fn can_ask_first(report: &ScanReport, ids: &[String]) -> Result<()> {
+    for id in ids {
+        let Some(rule) = report.grants().find(|rule| &rule.id == id) else {
+            return Err(Error::not_found(format!(
+                "grant {id} is not in the current scan, so nothing was changed; run allowctl scan --json to list ids"
+            )));
+        };
+        if rule.agent != AgentId::ClaudeCode || rule.pool != "allow" {
+            return Err(Error::policy(format!(
+                "{} [{id}] can't be set to ask first: --ask works on Claude Code's allow rules; nothing was changed",
+                rule.display
+            )));
+        }
+        if !rule.controllable {
+            return Err(Error::policy(format!(
+                "{} [{id}] is in a file allowctl does not modify; nothing was changed",
+                rule.display
+            )));
+        }
+    }
+    let claude = report
+        .agents
+        .iter()
+        .find(|scan| scan.agent == AgentId::ClaudeCode);
+    match claude.and_then(|scan| why_claude_would_not_ask(scan, ids)) {
+        Some(reason) => Err(Error::policy(format!("{reason}; nothing was changed"))),
+        None => Ok(()),
+    }
+}
+
+/// Commands that `acceptEdits` runs on files in the project without asking.
+const ACCEPT_EDITS_COMMANDS: &[&str] = &["mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed"];
+
+/// Why Claude Code would still not ask about these allow rules once they are
+/// gone: its mode or sandbox answers for the user, or another rule allows the same.
+pub fn why_claude_would_not_ask(scan: &AgentScan, ids: &[String]) -> Option<String> {
+    let rules: Vec<_> = scan
+        .grants()
+        .filter(|rule| rule.pool == "allow" && ids.contains(&rule.id))
+        .collect();
+    let mode = scan.settings.get("defaultMode").map(String::as_str);
+    match mode {
+        None | Some("default" | "plan") => {}
+        Some("acceptEdits") => {
+            let accepted = rules.iter().find(|rule| {
+                is_write_tool(&rule.tool)
+                    || (is_shell_tool(&rule.tool)
+                        && rule.specifier.as_deref().is_some_and(|command| {
+                            let name = command.split([' ', ':']).next().unwrap_or_default();
+                            ACCEPT_EDITS_COMMANDS.contains(&name)
+                        }))
+            });
+            if let Some(rule) = accepted {
+                return Some(format!(
+                    "Claude Code would still not ask about {} [{}]: its permission mode, acceptEdits, allows file changes without asking",
+                    rule.display, rule.id
+                ));
+            }
+        }
+        Some("dontAsk") => {
+            return Some(
+                "Claude Code would block these instead of asking: its permission mode is dontAsk"
+                    .to_string(),
+            )
+        }
+        Some(mode) => {
+            return Some(format!(
+                "Claude Code would still not ask: its permission mode is {}, which answers for you. Change permissions.defaultMode first",
+                allowctl_core::redact::text(mode)
+            ))
+        }
+    }
+    let setting = |key: &str| scan.settings.get(key).map(String::as_str);
+    if setting("sandbox.enabled") == Some("true")
+        && setting("sandbox.autoAllowBashIfSandboxed") == Some("true")
+    {
+        if let Some(rule) = rules.iter().find(|rule| is_shell_tool(&rule.tool)) {
+            return Some(format!(
+                "Claude Code would still not ask about {} [{}]: its sandbox runs commands without asking, because sandbox.autoAllowBashIfSandboxed is true",
+                rule.display, rule.id
+            ));
+        }
+    }
+    for rule in rules {
+        let broader = scan.grants().find(|other| {
+            other.pool == "allow"
+                && other.effect == Effect::Allow
+                && !ids.contains(&other.id)
+                && allowctl_adapters::claude::rule_covers(other, rule)
+        });
+        if let Some(other) = broader {
+            return Some(format!(
+                "Claude Code would still not ask about {} [{}], because {} [{}] in {} allows it too. Add --grant {} to ask about both",
+                rule.display,
+                rule.id,
+                other.display,
+                other.id,
+                other.source_path.display(),
+                other.id
+            ));
+        }
+    }
+    None
+}
+
+/// Every id must be a folder Codex trusts, or nothing is changed.
+fn can_forget(report: &ScanReport, ids: &[String]) -> Result<()> {
+    let trusted: std::collections::HashSet<&str> = report
+        .grants()
+        .filter(|rule| {
+            rule.agent == AgentId::Codex && rule.pool == "trust_level" && rule.controllable
+        })
+        .map(|rule| rule.id.as_str())
+        .collect();
+    if ids.is_empty() || !ids.iter().all(|id| trusted.contains(id.as_str())) {
+        return Err(Error::not_found(
+            "a folder to forget is not one Codex trusts, so nothing was changed",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the plan would drop a deny rule from allowctl's Gemini policy file.
@@ -267,10 +446,7 @@ pub fn apply(
     let planned: Vec<(PathBuf, String)> = edit
         .actions
         .iter()
-        .map(|action| {
-            let hash = fsutil::sha256_hex(action.after.as_bytes());
-            (action.path.clone(), hash)
-        })
+        .map(|action| (action.path.clone(), action.after.clone()))
         .collect();
     let snapshot = store.create_snapshot(&operation_id, edit.profile, &edit.agents, &planned)?;
 
@@ -428,84 +604,194 @@ pub fn applied_but(problem: &str, snapshot_id: &str, error: &Error) -> Error {
     ))
 }
 
-/// Verify the last applied operation. Only the agents that operation targeted
-/// are evaluated; `agent` narrows that further and must be one of them.
+/// Verify every change still in force: the newest profile for each agent, and
+/// every selected grant that was taken away. With all of them undone, the last
+/// one is checked, and so reported as missing. `agent` narrows the check and must
+/// be one that a change targeted.
 pub fn verify(
     ctx: &DiscoveryContext,
     store: &Store,
     agent: Option<AgentId>,
 ) -> Result<VerifyReport> {
     let _lock = store.lock()?;
-    let receipt = store.latest_receipt()?.ok_or_else(|| {
-        Error::not_found(
-            "no applied operation was recorded; run allowctl off or allowctl readonly first",
-        )
-    })?;
+    let mut changes = store.changes_in_force()?;
+    if changes.is_empty() {
+        changes.extend(store.latest_receipt()?);
+        return verify_changes(ctx, store, &changes, agent).map(|report| VerifyReport {
+            undone: true,
+            ..report
+        });
+    }
+    verify_changes(ctx, store, &changes, agent)
+}
 
+/// Verify one change that was just applied, whatever became of earlier ones.
+pub fn verify_applied(
+    ctx: &DiscoveryContext,
+    store: &Store,
+    receipt: &AppliedReceipt,
+) -> Result<VerifyReport> {
+    let _lock = store.lock()?;
+    verify_changes(ctx, store, std::slice::from_ref(receipt), None)
+}
+
+/// `changes` are newest first.
+fn verify_changes(
+    ctx: &DiscoveryContext,
+    store: &Store,
+    changes: &[AppliedReceipt],
+    agent: Option<AgentId>,
+) -> Result<VerifyReport> {
+    if changes.is_empty() {
+        return Err(Error::not_found(
+            "no applied operation was recorded; run allowctl off or allowctl readonly first",
+        ));
+    }
     let mut report = scan(ctx, None)?;
     store.save_scan(&report)?;
-    let mut scope: Option<Vec<AgentId>> = receipt.target_agents.clone();
-    if let Some(agent) = agent {
-        if scope
-            .as_ref()
-            .is_some_and(|agents| !agents.contains(&agent))
-        {
-            return Err(Error::policy(format!(
-                "the last applied operation did not target {}",
-                agent.display_name()
-            )));
+
+    // The agents each change answers for. A later profile replaces an earlier
+    // one, so `readonly` after `off` is not held to what `off` asked for.
+    let mut profiled: BTreeSet<AgentId> = BTreeSet::new();
+    let mut scopes: Vec<(&AppliedReceipt, BTreeSet<AgentId>, bool)> = Vec::new();
+    for change in changes {
+        let targets = targets(change);
+        let policy_replaced = profiled.contains(&AgentId::GeminiCli);
+        let scope: BTreeSet<AgentId> = if change.grant_ids.is_none() {
+            let left = targets.difference(&profiled).copied().collect();
+            profiled.extend(targets);
+            left
+        } else {
+            targets
+        };
+        let scope: BTreeSet<AgentId> = scope
+            .into_iter()
+            .filter(|target| agent.is_none_or(|agent| agent == *target))
+            .collect();
+        if !scope.is_empty() {
+            scopes.push((change, scope, policy_replaced));
         }
-        scope = Some(vec![agent]);
     }
-    if let Some(agents) = &scope {
-        report.agents.retain(|scan| agents.contains(&scan.agent));
-    }
+    // The change to report as the verified one: a profile says the most.
+    let Some(main) = scopes
+        .iter()
+        .find(|(change, ..)| change.grant_ids.is_none())
+        .or(scopes.first())
+        .map(|(change, ..)| *change)
+    else {
+        return Err(Error::policy(format!(
+            "the last applied operation did not target {}",
+            agent.map_or("any agent", |agent| agent.display_name())
+        )));
+    };
+    report.agents.retain(|scan| {
+        scopes
+            .iter()
+            .any(|(_, scope, _)| scope.contains(&scan.agent))
+    });
 
     let mut checks = Vec::new();
-    for check in &receipt.checks {
-        let in_scope = agent.is_none()
-            || report.agents.iter().any(|scan| {
-                scan.sources
-                    .iter()
-                    .any(|source| source.path == check.path())
-            });
-        if in_scope {
-            checks.push(evaluate_check(check));
+    let mut violations: Vec<PolicyViolation> = Vec::new();
+    for (change, scope, policy_replaced) in &scopes {
+        for check in &change.checks {
+            // A profile rewrites this file, dropping rules it makes needless.
+            if *policy_replaced
+                && change.grant_ids.is_some()
+                && check.path() == ctx.gemini_policy_file()
+            {
+                continue;
+            }
+            let owners: Vec<AgentId> = report
+                .agents
+                .iter()
+                .filter(|scan| {
+                    scan.sources
+                        .iter()
+                        .any(|source| source.path == check.path())
+                })
+                .map(|scan| scan.agent)
+                .collect();
+            // A file no agent reads any more belongs to a change as a whole.
+            let in_scope = if owners.is_empty() {
+                agent.is_none()
+            } else {
+                owners.iter().any(|owner| scope.contains(owner))
+            };
+            if in_scope {
+                checks.push(CheckResult {
+                    agents: owners,
+                    ..evaluate_check(check)
+                });
+            }
+        }
+        if change.grant_ids.is_none() {
+            let mut governed = report.clone();
+            governed.agents.retain(|scan| scope.contains(&scan.agent));
+            violations.extend(policy_violations(&governed, change.profile));
         }
     }
-
-    let violations = match &receipt.grant_ids {
-        Some(ids) => grant_violations(&report, ids),
-        None => policy_violations(&report, receipt.profile),
-    };
+    let mut selected: Vec<String> = scopes
+        .iter()
+        .filter_map(|(change, ..)| change.grant_ids.as_ref())
+        .flatten()
+        .cloned()
+        .collect();
+    // One a profile already reported is not listed twice.
+    selected.retain(|id| {
+        !violations
+            .iter()
+            .any(|violation| violation.description.contains(&format!("[{id}]")))
+    });
+    violations.extend(grant_violations(&report, &selected));
     let failed_checks = checks.iter().filter(|check| !check.passed).count();
     let failures = failed_checks + violations.len();
 
     store.audit(&audit_event(
         "verify",
-        Some(receipt.operation_id.clone()),
-        Some(receipt.profile),
-        Some(receipt.snapshot_id.clone()),
-        receipt.agents.clone(),
-        receipt.files.iter().map(|file| file.path.clone()).collect(),
+        Some(main.operation_id.clone()),
+        Some(main.profile),
+        Some(main.snapshot_id.clone()),
+        main.agents.clone(),
+        main.files.iter().map(|file| file.path.clone()).collect(),
         failures == 0,
         format!(
-            "{} failed check(s), {} policy violation(s)",
+            "{} failed check(s), {} policy violation(s) across {} change(s)",
             failed_checks,
-            violations.len()
+            violations.len(),
+            scopes.len()
         ),
     ))?;
 
     Ok(VerifyReport {
-        operation_id: receipt.operation_id,
-        profile: receipt.profile,
-        snapshot_id: receipt.snapshot_id,
-        grant_ids: receipt.grant_ids,
+        operation_id: main.operation_id.clone(),
+        operations: scopes
+            .iter()
+            .map(|(change, ..)| change.operation_id.clone())
+            .collect(),
+        profile: main.profile,
+        snapshot_id: main.snapshot_id.clone(),
+        grant_ids: main.grant_ids.clone(),
         checks,
         violations,
         scan: report,
         failures,
+        undone: false,
     })
+}
+
+/// The agents a change was about. Older receipts, and ones that found nothing to
+/// change, may not say; then it is all of them.
+fn targets(change: &AppliedReceipt) -> BTreeSet<AgentId> {
+    let named = match (&change.target_agents, &change.grant_ids) {
+        (Some(agents), _) => agents.clone(),
+        (None, Some(_)) => change.agents.clone(),
+        (None, None) => Vec::new(),
+    };
+    if named.is_empty() {
+        adapters().iter().map(|adapter| adapter.agent()).collect()
+    } else {
+        named.into_iter().collect()
+    }
 }
 
 pub fn restore(
@@ -532,6 +818,7 @@ pub fn restore(
 
     let expected_after = states_written_since(store, &snapshot)?;
     let mut conflicts = Vec::new();
+    let mut merges: BTreeMap<PathBuf, merge::Merged> = BTreeMap::new();
     for file in &snapshot.files {
         let current = fsutil::read_optional_string(&file.path)?;
         let current_hash = current
@@ -552,7 +839,12 @@ pub fn restore(
                 .zip(current_hash.as_ref())
                 .is_some_and(|(hashes, current)| hashes.contains(current));
             if !matches_applied {
-                conflicts.push(file.path.clone());
+                match keep_edits(store, &snapshot, &file.path, current.as_deref())? {
+                    Some(merged) => {
+                        merges.insert(file.path.clone(), merged);
+                    }
+                    None => conflicts.push(file.path.clone()),
+                }
             }
         }
     }
@@ -561,13 +853,12 @@ pub fn restore(
         return Err(Error::conflict(
             &conflicts[0],
             format!(
-                "{} file(s) changed since the snapshot was applied; use --force to overwrite: {}",
-                conflicts.len(),
+                "nothing was changed. {} was edited since, and allowctl can't tell those edits from its own. To put the old copy back and lose them: allowctl undo --force",
                 conflicts
                     .iter()
                     .map(|path| path.display().to_string())
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(" and ")
             ),
         ));
     }
@@ -576,7 +867,9 @@ pub fn restore(
     // snapshot cannot leave configuration half restored.
     let mut contents = Vec::new();
     for file in &snapshot.files {
-        contents.push(if file.existed {
+        contents.push(if let Some(merged) = merges.get(&file.path) {
+            merged.text.clone().map(String::into_bytes)
+        } else if file.existed {
             Some(store.snapshot_file_bytes(&snapshot, file)?)
         } else {
             None
@@ -627,7 +920,7 @@ pub fn restore(
     }
 
     let mut files = Vec::new();
-    for file in &snapshot.files {
+    for (file, bytes) in snapshot.files.iter().zip(&contents) {
         let before = pre_restore
             .iter()
             .find(|(path, _)| path == &file.path)
@@ -638,7 +931,9 @@ pub fn restore(
             before_hash: before
                 .as_ref()
                 .map(|content| fsutil::sha256_hex(content.as_bytes())),
-            after_hash: file.sha256.clone().unwrap_or_else(|| "removed".to_string()),
+            after_hash: bytes
+                .as_ref()
+                .map_or_else(|| "removed".to_string(), |bytes| fsutil::sha256_hex(bytes)),
         });
     }
 
@@ -675,10 +970,71 @@ pub fn restore(
 
     let remaining = store.latest_unrestored_snapshot()?;
     Ok(RestoreOutcome {
+        undone_name: store.change_name(&snapshot)?,
+        remaining_name: remaining
+            .as_ref()
+            .map(|earlier| store.change_name(earlier))
+            .transpose()?,
         receipt: restore,
         snapshot,
+        kept: merges
+            .values()
+            .flat_map(|merged| &merged.kept)
+            .map(|name| allowctl_core::redact::path(name))
+            .collect(),
+        merged: merges.into_keys().collect(),
         remaining,
     })
+}
+
+/// `path` as it was before `snapshot`, with the edits other programs or people
+/// made since. Later changes by allowctl are taken back first, newest to oldest,
+/// so an edit made between two of them stays too. `None` if that can't be done.
+fn keep_edits(
+    store: &Store,
+    snapshot: &Snapshot,
+    path: &Path,
+    current: Option<&str>,
+) -> Result<Option<merge::Merged>> {
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    let mut chain: Vec<Snapshot> = store
+        .unrestored_snapshots()?
+        .into_iter()
+        .filter(|later| later.id > snapshot.id)
+        .collect();
+    chain.push(snapshot.clone());
+    let mut merged = merge::Merged {
+        text: Some(current.to_string()),
+        kept: Vec::new(),
+    };
+    for step in &chain {
+        let Some(file) = step.files.iter().find(|file| file.path == path) else {
+            continue;
+        };
+        let before = if file.existed {
+            match String::from_utf8(store.snapshot_file_bytes(step, file)?) {
+                Ok(text) => Some(text),
+                Err(_) => return Ok(None),
+            }
+        } else {
+            None
+        };
+        let (Some(after), Some(now)) = (store.snapshot_after(step, file)?, &merged.text) else {
+            return Ok(None);
+        };
+        let Some(next) = merge::take_back(path, before.as_deref(), &after, now) else {
+            return Ok(None);
+        };
+        merged.text = next.text;
+        for name in next.kept {
+            if !merged.kept.contains(&name) {
+                merged.kept.push(name);
+            }
+        }
+    }
+    Ok(Some(merged))
 }
 
 /// For each file in `snapshot`, the contents (as hashes) that allowctl itself
@@ -735,11 +1091,13 @@ pub fn evaluate_check(check: &Check) -> CheckResult {
             description,
             passed: true,
             detail,
+            agents: Vec::new(),
         },
         Err(detail) => CheckResult {
             description,
             passed: false,
             detail,
+            agents: Vec::new(),
         },
     }
 }
@@ -848,6 +1206,28 @@ fn evaluate_check_inner(check: &Check) -> std::result::Result<String, String> {
                 Err(format!("{} is still present", needle.label))
             } else {
                 Ok(format!("{} is absent", needle.label))
+            }
+        }
+        Check::CodexFoldersNotTrusted { path, folders } => {
+            let value = read_toml(path)?;
+            let trusted: Vec<&String> = value
+                .get("projects")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flatten()
+                .filter(|(_, entry)| {
+                    entry.get("trust_level").and_then(toml::Value::as_str) == Some("trusted")
+                })
+                .map(|(name, _)| name)
+                .collect();
+            let back = folders
+                .iter()
+                .filter(|folder| trusted.iter().any(|name| folder.matches(name)))
+                .count();
+            if back == 0 {
+                Ok("none is trusted".to_string())
+            } else {
+                Err(format!("{back} trusted again"))
             }
         }
         Check::OpencodePolicyDenies {

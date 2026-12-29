@@ -338,7 +338,10 @@ pub fn print_status_human(report: &ScanReport) {
 pub fn print_plan_human(prepared: &PreparedPlan, dry_run: bool) {
     println!(
         "Policy: {}{} ({})",
-        prepared.edit.profile,
+        prepared
+            .edit
+            .label
+            .unwrap_or(prepared.edit.profile.as_str()),
         if prepared.edit.grant_ids.is_some() {
             " (selected grants)"
         } else {
@@ -413,6 +416,12 @@ pub fn print_verify_human(report: &VerifyReport) {
         },
         short_id(&report.operation_id)
     );
+    if report.operations.len() > 1 {
+        println!(
+            "Changes in force that were checked: {}",
+            report.operations.len()
+        );
+    }
 
     let failed_checks: Vec<_> = report.checks.iter().filter(|check| !check.passed).collect();
     println!(
@@ -432,7 +441,11 @@ pub fn print_verify_human(report: &VerifyReport) {
     let controllable = report.controllable_violations();
     let residual = report.residual_count();
     if report.violations.is_empty() {
-        println!("Remaining access: none detected in modeled configuration.");
+        if report.grant_ids.is_some() {
+            println!("Selected grants: none remain. Other access was not checked.");
+        } else {
+            println!("Remaining access: none detected in modeled configuration.");
+        }
     } else {
         println!(
             "Remaining access: {} controllable, {} outside allowctl's control",
@@ -502,19 +515,25 @@ pub fn print_restore_human(outcome: &RestoreOutcome) {
     println!(
         "Source operation: {} ({})",
         short_id(&outcome.snapshot.operation_id),
-        outcome.snapshot.profile
+        outcome.undone_name
     );
     println!("Files restored: {}", outcome.receipt.files.len());
     if outcome.receipt.forced {
         println!("Warning: restore was forced; conflicting changes were overwritten.");
     }
+    for path in &outcome.merged {
+        println!("Kept newer edits in: {}", safe(&path.display().to_string()));
+    }
+    for name in &outcome.kept {
+        println!("Left at its newer value: {}", safe(name));
+    }
     println!(
         "The last applied policy is no longer in effect; the apply receipt is kept for audit."
     );
-    if let Some(earlier) = &outcome.remaining {
+    if let Some(earlier) = &outcome.remaining_name {
         println!(
             "An earlier change ({}) has not been undone. Run allowctl undo again to undo it.",
-            earlier.profile
+            earlier
         );
     }
 }
@@ -601,6 +620,7 @@ pub fn plan_json(prepared: &PreparedPlan, dry_run: bool) -> serde_json::Value {
 pub fn verify_json(report: &VerifyReport) -> serde_json::Value {
     serde_json::json!({
         "operation_id": report.operation_id,
+        "operations": &report.operations,
         "profile": report.profile.as_str(),
         "grant_ids": &report.grant_ids,
         "snapshot_id": report.snapshot_id,
@@ -636,6 +656,8 @@ pub fn restore_json(outcome: &RestoreOutcome) -> serde_json::Value {
         "source_operation_id": outcome.snapshot.operation_id,
         "profile": outcome.snapshot.profile.as_str(),
         "forced": outcome.receipt.forced,
+        "newer_edits_kept_in": &outcome.merged,
+        "settings_left_at_newer_value": &outcome.kept,
         "remaining_snapshot_id": outcome.remaining.as_ref().map(|snapshot| &snapshot.id),
         "files": outcome.receipt.files.iter().map(|file| serde_json::json!({
             "path": file.path,

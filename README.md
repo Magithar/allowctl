@@ -108,6 +108,7 @@ The agent shows you every change and asks for your approval. If you can choose, 
 | [`allowctl`](#your-first-run) | See what your agents can do, and choose whether to make them read-only |
 | [`allowctl readonly`](#readonly-or-off) | Let agents look but not touch |
 | [`allowctl off`](#readonly-or-off) | Do the same, and also block web access |
+| [`allowctl revoke`](docs/reference.md#commands) | Pick single permissions to take away, or have Claude Code ask first |
 | [`allowctl verify`](#something-not-working) | Check that the restrictions are still in place |
 | [`allowctl undo`](docs/reference.md#commands) | Undo the last change; repeat to undo earlier ones |
 | [`allowctl setup`](#prefer-to-click) | Approve changes from inside your agent |
@@ -151,7 +152,7 @@ Access                                           2 to fix
    Fix: type /permissions in Claude Code
 
 ○  Codex still trusts 380 folders that are gone
-   Fix: remove them from Codex's config.toml
+   Fix: run allowctl tidy
 
 ✓  Gemini and OpenCode are fine
 ```
@@ -182,7 +183,7 @@ When something like this is left over, `allowctl` tells you instead of claiming 
 ## Is it safe to run?
 
 - **It asks first.** Every change is shown before you approve it.
-- **It saves a copy first.** `readonly` and `off` save your exact settings, and `undo` puts them back. If you edited a file in the meantime, `undo` stops instead of overwriting your edits.
+- **It saves a copy first.** `readonly` and `off` save your exact settings, and `undo` puts them back. If a file was edited in the meantime, `undo` takes back only what allowctl changed and keeps the rest. If it can't tell the two apart, it stops and changes nothing.
 - **It stays on your computer.** `allowctl` itself uses no network, account, or tracking. If you use it from inside an agent, that agent's model sees the results.
 - **It hides secrets.** Rules are shown in shortened form. The saved copies can contain secrets from your settings, so only your user account can read them (in `~/.allowctl`).
 
@@ -202,9 +203,9 @@ echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 
 | Result | Meaning |
 | --- | --- |
-| `PASS` | The restrictions are in place. |
+| `PASS` | The restrictions are in place. If you only removed single permissions, it says that nothing else was checked. |
 | `INCOMPLETE` | The restrictions are in place, but something outside allowctl's control remains. It lists what. |
-| `FAIL` | Some restrictions are missing. Run `allowctl readonly` or `allowctl off` again. |
+| `FAIL` | Some restrictions are missing. It says what your agents can do again, and which command puts the restrictions back. |
 
 These also set the [exit code](docs/reference.md#exit-codes). After `allowctl undo`, `FAIL` is expected, because the restrictions are gone.
 
@@ -218,10 +219,10 @@ These also set the [exit code](docs/reference.md#exit-codes). After `allowctl un
 
 | Agent | Status | Last tested version |
 | --- | --- | --- |
-| [Claude Code](docs/reference.md#claude-code) | Supported | 2.1.335 (2026-12-24) |
+| [Claude Code](docs/reference.md#claude-code) | Supported | 2.1.358 (2026-12-29) |
 | [OpenAI Codex](docs/reference.md#codex) | Supported | 0.172.0 (2026-12-24) |
 | [OpenCode](docs/reference.md#opencode) | Supported from 2.2.3 | 2.4.5 (2026-12-24) |
-| [Gemini CLI](docs/reference.md#gemini-cli) | Preview | Not yet checked against a real install |
+| [Gemini CLI](docs/reference.md#gemini-cli) | Preview | 0.64.0 (2026-12-29) |
 
 It runs on macOS and Linux. [Windows support](docs/reference.md#platforms) is experimental, so review every `--dry-run` there before applying.
 
