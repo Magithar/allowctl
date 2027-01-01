@@ -38,6 +38,12 @@ Claude Code can do this without asking you:
     and 2 lower-risk things
 ```
 
+Choose "Ask me first", and you get:
+
+```text
+Done. Claude Code will ask you before rm, git push, and curl.
+```
+
 It runs only on your computer and needs no account or token. Ready? [Install it](#install), then try [your first run](#your-first-run).
 
 ---
