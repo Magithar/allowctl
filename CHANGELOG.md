@@ -4,6 +4,8 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
 ### Fixed
 
 - `allowctl` no longer says "You're in good shape" when an agent may do something risky. It missed rules such as `Read(~/**)`, `cat:*`, `npm run deploy`, `git diff --output`, and `rg --pre`. When it finds nothing, it now says "Nothing risky found in your saved permissions".
@@ -120,7 +122,8 @@ First public developer preview. Claude Code, OpenAI Codex, and OpenCode 2 are su
 - State, snapshots, and receipts are owner-only (`0700` directories, `0600` files). Symlinked configuration is never modified.
 - No network access, login, API key, or telemetry.
 
-[Unreleased]: https://github.com/Magithar/allowctl/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Magithar/allowctl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Magithar/allowctl/releases/tag/v0.3.0
 [0.2.1]: https://github.com/Magithar/allowctl/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Magithar/allowctl/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Magithar/allowctl/releases/tag/v0.1.1
