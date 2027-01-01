@@ -153,17 +153,19 @@ asks to undo a specific change.
 
 `restore` has no dry run. Before asking for approval, tell the user which snapshot
 will be restored and which files it rewrites, using the apply output that recorded
-it. Restore puts back the exact prior bytes of those files and refuses if any of them
-changed after the apply.
+it. Files nobody edited since get their exact prior bytes back. In a file edited since,
+restore takes back only what allowctl changed and keeps the newer edits; a setting that
+both changed keeps its newer value and is named in the result.
 
 ```sh
 allowctl restore --snapshot <id> --yes
 ```
 
-Use `--force` only when the user explicitly accepts overwriting files that changed
-after the apply. Never restore automatically as cleanup. `allowctl restore` without
-`--snapshot` undoes the latest change not yet undone, so never run it by assumption. If the
-snapshot ID is unknown, recover it from the apply output or ask the user.
+Newer edits are no reason for `--force`: it discards them. If restore refuses, tell the
+user why, and use `--force` only when they explicitly accept losing those edits. Never
+restore automatically as cleanup. `allowctl restore` without `--snapshot` undoes the
+latest change not yet undone, so never run it by assumption. If the snapshot ID is
+unknown, recover it from the apply output or ask the user.
 
 ## Stop conditions
 
@@ -176,7 +178,7 @@ Stop and explain, rather than guessing, when:
   cannot control.
 - The user asks to bypass confirmation, hide a change, or claim a guarantee that the
   configuration cannot provide.
-- A restore would overwrite unrelated edits and the user has not accepted `--force`.
+- `restore` refuses, and the user has not accepted losing newer edits with `--force`.
 
 ## Reporting template
 

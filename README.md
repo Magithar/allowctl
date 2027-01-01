@@ -24,7 +24,7 @@
 
 ## Why allowctl
 
-Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you what they can do, riskiest first. It can make Claude Code ask you again before the risky commands, or switch your agents to look-but-don't-touch. You can undo it anytime.
+Agents like Claude Code can run commands and change files on your computer. Every time you choose "always allow", they keep that permission. `allowctl` shows you what they can do, riskiest first. It can make Claude Code ask you again before the risky ones, from commands and file changes to websites and connected tools, or switch your agents to look-but-don't-touch. You can undo it anytime.
 
 ```text
 Claude Code can do this without asking you:
@@ -42,14 +42,6 @@ Done. Claude Code will ask you before rm, git push, and curl.
 ```
 
 It runs only on your computer and needs no account or token. Ready? [Install it](#install), then try [your first run](#your-first-run).
-
----
-
-## Doesn't my agent already have a permissions menu?
-
-Yes, and you should use it. The menu sets how much your agent asks in the chat you're in. `allowctl` is about what you have already said yes to: the saved permissions that every new chat starts with.
-
-Claude Code's `/permissions` also lists saved rules, but only its own. `allowctl` shows all your agents in one place, riskiest first and in plain words, and can undo what it changes. It can't see a mode you pick for a single chat, only the saved default.
 
 ---
 
@@ -84,6 +76,8 @@ allowctl
 Type 1 or 2, or press Enter to leave it as it is:
 ```
 
+In the list, `!` marks what is worth being asked about, such as deleting files. "Worth knowing" is for what agents do all day but could still surprise you, such as searching the web or changing files in a project folder.
+
 "Ask me first" makes Claude Code ask before each thing marked `!`, and tells you if there is one it can't ask about. "Read-only" applies to all your agents and lasts until you undo it. Either way, you see what would change before you say yes.
 
 **3. Start a new chat in your agent.** Chats that are already open keep their old permissions. (OpenCode 2 applies the change right away.)
@@ -93,6 +87,14 @@ Type 1 or 2, or press Enter to leave it as it is:
 ```sh
 allowctl undo
 ```
+
+---
+
+## Doesn't my agent already have a permissions menu?
+
+Yes, and you should use it. The menu sets how much your agent asks in the chat you're in. `allowctl` is about what you have already said yes to: the saved permissions that every new chat starts with.
+
+Claude Code's `/permissions` also lists saved rules, but only its own. `allowctl` shows all your agents in one place, riskiest first and in plain words, and can undo what it changes. It can't see a mode you pick for a single chat, only the saved default.
 
 ---
 
@@ -171,16 +173,12 @@ After `allowctl undo`, `FAIL` is expected, because the restrictions are gone.
 
 ## Compatibility
 
-| Agent | Status | Last tested version |
-| --- | --- | --- |
-| [Claude Code](docs/reference.md#claude-code) | Supported | 2.1.358 (2026-12-29) |
-| [OpenAI Codex](docs/reference.md#codex) | Supported | 0.172.0 (2026-12-24) |
-| [OpenCode](docs/reference.md#opencode) | Supported from 2.2.3 | 2.4.5 (2026-12-24) |
-| [Gemini CLI](docs/reference.md#gemini-cli) | Preview | 0.64.0 (2026-12-29) |
+- **Supported:** [Claude Code](docs/reference.md#claude-code), [OpenAI Codex](docs/reference.md#codex), and [OpenCode](docs/reference.md#opencode) from 2.2.3
+- **Preview:** [Gemini CLI](docs/reference.md#gemini-cli)
 
 It runs on macOS and Linux. [Windows support](docs/reference.md#platforms) is experimental, so review every `--dry-run` there before applying.
 
-[Other agents](docs/reference.md#other-agents), such as Cursor and GitHub Copilot CLI, are named if found, but not checked or changed. See [how each agent was tested](docs/reference.md#test-evidence) and the [known limitations](docs/reference.md#limitations).
+[Other agents](docs/reference.md#other-agents), such as Cursor and GitHub Copilot CLI, are named if found, but not checked or changed. See [which versions were tested, and how](docs/reference.md#test-evidence), and the [known limitations](docs/reference.md#limitations).
 
 ---
 
