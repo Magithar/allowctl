@@ -9,6 +9,7 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 - `allowctl` no longer says "You're in good shape" when an agent may do something risky. It missed rules such as `Read(~/**)`, `cat:*`, `npm run deploy`, `git diff --output`, and `rg --pre`. When it finds nothing, it now says "Nothing risky found in your saved permissions".
 - Commands that only look, such as `gh pr list`, `date`, or `test -f`, are no longer marked as risky.
 - Every permission that would change is listed before you confirm. A long list was cut after ten.
+- On Windows, `tidy` names the folders it would forget. Each was shown as `…`.
 
 ### Changed
 
