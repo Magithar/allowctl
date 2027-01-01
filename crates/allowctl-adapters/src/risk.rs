@@ -171,34 +171,14 @@ fn classify_shell(specifier: Option<&str>) -> RiskAssessment {
         );
     }
 
-    let read_only_prefixes = [
-        "ls",
-        "cat",
-        "head",
-        "tail",
-        "wc",
-        "grep",
-        "rg",
-        "pwd",
-        "echo",
-        "which",
-        "whoami",
-        "stat",
-        "file",
-        "jq",
-        "git status",
-        "git diff",
-        "git log",
-        "git show",
-        "npm test",
-        "cargo test",
-        "cargo check",
-        "cargo build",
-    ];
-    if read_only_prefixes
-        .iter()
-        .any(|prefix| normalized.starts_with(prefix))
-    {
+    if is_read_only(&normalized) {
+        if shell_parts(&normalized).is_some_and(|parts| parts.into_iter().any(reads_secrets)) {
+            return RiskAssessment::new(
+                RiskLevel::Critical,
+                RiskCategory::ShellExecution,
+                "shell command can read a sensitive path",
+            );
+        }
         return RiskAssessment::new(
             RiskLevel::Medium,
             RiskCategory::ShellExecution,
@@ -211,6 +191,212 @@ fn classify_shell(specifier: Option<&str>) -> RiskAssessment {
         RiskCategory::ShellExecution,
         "scoped shell execution can modify the system",
     )
+}
+
+/// Commands that only look, whatever follows them. `does_more` has the
+/// exceptions.
+#[rustfmt::skip]
+const LOOK_ONLY: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "which", "whoami", "stat",
+    "file", "jq",
+    "arch", "basename", "cd", "cut", "date", "df", "diff", "dirname", "du", "find", "groups",
+    "id", "lsof", "nproc", "printf", "ps", "readlink", "realpath", "seq", "sleep", "sort",
+    "sw_vers", "test", "tr", "tree", "true", "type", "uname", "uptime",
+    "git status", "git diff", "git log", "git show", "git blame", "git config --get",
+    "git describe", "git ls-files", "git ls-tree", "git merge-base", "git rev-list",
+    "git rev-parse", "git shortlog", "git stash list", "git worktree list",
+    "gh issue list", "gh issue status", "gh issue view", "gh pr checks", "gh pr diff",
+    "gh pr list", "gh pr status", "gh pr view", "gh release list", "gh release view",
+    "gh repo list", "gh repo view", "gh run list", "gh run view", "gh run watch", "gh search",
+    "gh workflow list", "gh workflow view",
+    "docker compose logs", "docker compose ps", "docker images", "docker info",
+    "docker inspect", "docker logs", "docker ps", "docker stats", "docker version",
+    "kubectl describe", "kubectl explain", "kubectl get", "kubectl logs", "kubectl top",
+    "kubectl version",
+    "aws s3 ls", "aws sts get-caller-identity",
+    "terraform plan", "terraform state list", "terraform validate", "terraform version",
+    "brew deps", "brew info", "brew list", "brew outdated", "brew search",
+    "cargo metadata", "cargo search", "cargo tree", "go doc", "go version",
+    "xcrun simctl list",
+    "pip check", "pip freeze", "pip list", "pip show",
+    "pip3 check", "pip3 freeze", "pip3 list", "pip3 show",
+    "npm info", "npm list", "npm ls", "npm outdated", "npm view",
+    "pnpm list", "pnpm ls", "pnpm outdated", "pnpm why", "yarn info", "yarn list", "yarn why",
+    // Runs what the project says, which is not worth a warning of its own.
+    "npm test",
+];
+
+/// Whether every command on the line only looks, and none writes to a file.
+fn is_read_only(line: &str) -> bool {
+    shell_parts(line).is_some_and(|parts| parts.into_iter().all(only_looks))
+}
+
+/// Whether one command, in lower case, only looks.
+pub fn only_looks(command: &str) -> bool {
+    let command = command.trim();
+    let listed = LOOK_ONLY.iter().any(|known| {
+        command.strip_prefix(known).is_some_and(|rest| {
+            // `ls` is not `lsyncd`.
+            rest.is_empty() || rest.starts_with([' ', '\t', ':', '*'])
+        })
+    });
+    (listed && !does_more(command)) || only_looks_as_written(command)
+}
+
+/// Commands that only look with these very words, and would do more with others.
+fn only_looks_as_written(command: &str) -> bool {
+    if command.contains('*') {
+        return false;
+    }
+    let words: Vec<&str> = command.split_whitespace().collect();
+    match words[..] {
+        // A path could be any program, and it need not know `--version`.
+        [program, "--version"] => !program.contains(['/', '\\', '=', '$']),
+        ["node" | "npm" | "pnpm" | "yarn", "-v"] => true,
+        ["git", "remote"] | ["git", "remote", "-v"] | ["go", "env"] => true,
+        ["git", "branch", ref flags @ ..] => flags.iter().all(|flag| {
+            matches!(
+                *flag,
+                "-a" | "-r" | "-v" | "-vv" | "--all" | "--list" | "--remotes" | "--show-current"
+            )
+        }),
+        ["tar", mode, ref files @ ..] => {
+            let mode = mode.trim_start_matches('-');
+            // `tf` and `tzvf` list; any other option might not.
+            (mode == "list" || (mode.starts_with('t') && mode.chars().all(|c| "tvzjf".contains(c))))
+                && !files.iter().any(|file| file.starts_with('-'))
+        }
+        ["aws", _, action, ..] => action.starts_with("describe-") || action.starts_with("list-"),
+        _ => false,
+    }
+}
+
+/// Whether a command that usually only looks goes further: an option makes it
+/// write a file or run a program, or a wildcard lets it print any file there is.
+fn does_more(command: &str) -> bool {
+    let words: Vec<&str> = command
+        .split_whitespace()
+        .map(|word| word.trim_matches(['"', '\'']))
+        .collect();
+    let has = |starts: &[&str]| {
+        words
+            .iter()
+            .skip(1)
+            .any(|word| starts.iter().any(|start| word.starts_with(start)))
+    };
+    let any_file = command.contains('*');
+    let program = words.first().copied().unwrap_or_default();
+    match program.trim_end_matches([':', '*']) {
+        // Git takes any unique start of an option's name.
+        "git" => has(&["--ou", "--ext", "--textc"]),
+        "rg" => {
+            any_file
+                || words.iter().any(|word| {
+                    let option = word.split('=').next().unwrap_or_default();
+                    matches!(option, "--pre" | "--hostname-bin")
+                })
+        }
+        // The wildcard could stand for `-delete`.
+        "find" => any_file || has(&["-delete", "-exec", "-ok", "-fprint", "-fls"]),
+        "sort" => {
+            any_file
+                || has(&["--o", "--co"])
+                || words.iter().any(|word| {
+                    word.starts_with('-') && !word.starts_with("--") && word.contains('o')
+                })
+        }
+        "tree" => has(&["-o"]),
+        "terraform" => has(&["-out", "--out"]),
+        "kubectl" => words.iter().any(|word| {
+            word.split([',', '/'])
+                .any(|kind| matches!(kind, "secret" | "secrets"))
+        }),
+        "cat" | "cut" | "diff" | "head" | "tail" | "grep" | "jq" => any_file,
+        _ => false,
+    }
+}
+
+/// Whether a command that only looks shows what is in a file that holds secrets.
+/// One that only names files, such as `ls ~/.ssh`, doesn't.
+pub fn reads_secrets(command: &str) -> bool {
+    let command = command.trim().to_ascii_lowercase();
+    let program = command.split([' ', ':']).next().unwrap_or_default();
+    let only_names = matches!(
+        program,
+        "ls" | "stat"
+            | "file"
+            | "wc"
+            | "cd"
+            | "du"
+            | "tree"
+            | "find"
+            | "which"
+            | "basename"
+            | "dirname"
+            | "realpath"
+            | "readlink"
+    );
+    !only_names && only_looks(&command) && is_sensitive_path(&command)
+}
+
+/// Whether the line is one command that writes to no file and runs no other.
+pub fn is_single_command(line: &str) -> bool {
+    shell_parts(line).is_some_and(|parts| parts.len() == 1)
+}
+
+/// The commands that `|`, `&&`, `;` and the like join on one line. `None` if the
+/// line also writes to a file, runs a command inside another, or has an open
+/// quote: what it does can't be told from the commands' names.
+pub fn shell_parts(line: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        let rest = &line[at + c.len_utf8()..];
+        let mut next = at + c.len_utf8();
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') if rest.starts_with(['"', '\'', '\\']) => next += 1,
+            (_, '`') => return None,
+            (_, '$') if rest.starts_with('(') => return None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '<') if rest.starts_with('(') => return None,
+            (None, '>') => next = line.len() - after_harmless_redirect(rest)?.len(),
+            // `&>` is a redirect.
+            (None, '&') if rest.starts_with('>') => {}
+            (None, '|' | '&' | ';' | '\n') => {
+                parts.push(&line[start..at]);
+                if rest.starts_with(c) {
+                    next += 1;
+                }
+                start = next;
+            }
+            _ => {}
+        }
+        at = next;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    // `ls &` and `ls;` end with nothing after them.
+    if parts.is_empty() || !line[start..].trim().is_empty() {
+        parts.push(&line[start..]);
+    }
+    Some(parts)
+}
+
+/// What follows a redirect to nowhere (`2>/dev/null`) or to another stream
+/// (`2>&1`), given the text after its `>`. `None` if it writes to a file.
+fn after_harmless_redirect(rest: &str) -> Option<&str> {
+    let target = rest.strip_prefix('>').unwrap_or(rest).trim_start();
+    ["&1", "&2", "/dev/null"].iter().find_map(|harmless| {
+        target.strip_prefix(harmless).filter(|after| {
+            !after.starts_with(|c: char| !c.is_whitespace() && !matches!(c, '|' | '&' | ';' | ':'))
+        })
+    })
 }
 
 fn classify_write(specifier: Option<&str>) -> RiskAssessment {
@@ -243,7 +429,7 @@ fn classify_read(specifier: Option<&str>) -> RiskAssessment {
             RiskCategory::CredentialAccess,
             "read access to a sensitive path",
         )
-    } else if specifier == "*" || specifier == "**" || specifier == "/" {
+    } else if specifier == "*" || specifier == "**" || holds_a_home(specifier) {
         RiskAssessment::new(
             RiskLevel::High,
             RiskCategory::FileRead,
@@ -256,6 +442,32 @@ fn classify_read(specifier: Option<&str>) -> RiskAssessment {
             "scoped file read access",
         )
     }
+}
+
+/// Whether a path pattern takes in someone's whole home folder, or all of them.
+fn holds_a_home(pattern: &str) -> bool {
+    let pattern = pattern.to_ascii_lowercase().replace('\\', "/");
+    let absolute = pattern.starts_with(['/', '~', '$']) || pattern.get(1..3) == Some(":/");
+    if !absolute {
+        return false;
+    }
+    // Up to the first wildcard: `~/**/*.md` looks through all of `~`.
+    let mut folders: Vec<&str> = pattern
+        .split('/')
+        .filter(|folder| !matches!(*folder, "" | "."))
+        .take_while(|folder| !folder.contains('*'))
+        .collect();
+    // `C:/Users` and `//c/Users`.
+    if folders.first().is_some_and(|drive| {
+        drive.trim_end_matches(':').len() == 1
+            && drive.starts_with(|c: char| c.is_ascii_alphabetic())
+    }) {
+        folders.remove(0);
+    }
+    matches!(
+        folders[..],
+        [] | ["~" | "$home" | "${home}" | "root"] | ["users" | "home"] | ["users" | "home", _]
+    )
 }
 
 fn classify_network(specifier: Option<&str>) -> RiskAssessment {
@@ -280,7 +492,11 @@ fn classify_network(specifier: Option<&str>) -> RiskAssessment {
 
 pub fn is_sensitive_path(value: &str) -> bool {
     // Windows paths can be written either way.
-    let value = value.to_ascii_lowercase().replace('\\', "/");
+    let mut value = value.to_ascii_lowercase().replace('\\', "/");
+    // Made to be shared, with no real values in them.
+    for template in [".env.example", ".env.sample", ".env.template"] {
+        value = value.replace(template, "");
+    }
     [
         "/.ssh",
         ".ssh/",
@@ -522,6 +738,218 @@ mod tests {
         assert_eq!(classify_rule("Bash").level, RiskLevel::Critical);
         assert_eq!(classify_rule("Bash(*)").level, RiskLevel::Critical);
         assert_eq!(classify_rule("Bash(rm -rf /)").level, RiskLevel::Critical);
+    }
+
+    #[test]
+    fn a_harmless_first_word_does_not_vouch_for_the_rest() {
+        for rule in [
+            "Bash(echo x > ~/.zshrc)",
+            "Bash(echo x >> notes.txt)",
+            "Bash(cat a 2>/dev/null > b)",
+            "Bash(echo x >/dev/null.txt)",
+            "Bash(git status && git push:*)",
+            "Bash(ls; rm x)",
+            "Bash(ls & rm x)",
+            "Bash(ls\nrm x)",
+            "Bash(cat x | sh)",
+            "Bash(npm test && rm x)",
+            "Bash(echo $(rm x))",
+            "Bash(echo \"$(rm x)\")",
+            "Bash(echo `rm x`)",
+            "Bash(cat <(rm x))",
+            r"Bash(echo \' ; rm x)",
+            "Bash(echo 'x)",
+            "Bash(lsyncd:*)",
+            "Bash(catalog)",
+            "Bash(git difftool)",
+            "Bash(cargo build:*)",
+            "Bash(cargo test)",
+            "Bash(cargo check)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::High, "{rule}");
+        }
+    }
+
+    #[test]
+    fn looking_is_not_risky() {
+        for rule in [
+            "Bash(date)",
+            "Bash(sleep 5)",
+            "Bash(cd:*)",
+            "Bash(cd x && git status)",
+            "Bash(tree)",
+            "Bash(lsof:*)",
+            "Bash(find . -name x)",
+            "Bash(sort -u a.txt)",
+            "Bash(tar -tf a.tar)",
+            "Bash(ls ~/.ssh)",
+            "Bash(cat .env.example)",
+            "Bash(gh pr list)",
+            "Bash(gh pr view:*)",
+            "Bash(kubectl get:*)",
+            "Bash(docker ps)",
+            "Bash(aws s3 ls:*)",
+            "Bash(aws ec2 describe-instances)",
+            "Bash(terraform plan:*)",
+            "Bash(brew list)",
+            "Bash(pip list)",
+            "Bash(npm view x)",
+            "Bash(git branch)",
+            "Bash(git branch -a)",
+            "Bash(git remote -v)",
+            "Bash(python3 --version)",
+            "Bash(node -v)",
+            "Bash(go version)",
+            "Bash(test -f x)",
+            "Bash(xcrun simctl list)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::Medium, "{rule}");
+        }
+    }
+
+    /// Each is one step from a command that only looks.
+    #[test]
+    fn more_than_looking_is_still_risky() {
+        for rule in [
+            "Bash(find:*)",
+            "Bash(find . -delete)",
+            "Bash(find . -exec rm {} +)",
+            "Bash(find . -name \"*.rs\")",
+            "Bash(sort -o a b)",
+            "Bash(sort -uo a b)",
+            "Bash(sort --output=a b)",
+            "Bash(sort:*)",
+            "Bash(tree -o x)",
+            "Bash(tar -xf a.tar)",
+            "Bash(tar -tf a.tar --to-command=x)",
+            "Bash(tar -tf:*)",
+            "Bash(gh pr merge:*)",
+            "Bash(gh pr:*)",
+            "Bash(gh api:*)",
+            "Bash(gh auth status)",
+            "Bash(kubectl delete:*)",
+            "Bash(kubectl:*)",
+            "Bash(kubectl get secret x)",
+            "Bash(kubectl get pods,secrets)",
+            "Bash(docker run:*)",
+            "Bash(docker psx)",
+            "Bash(aws s3 rm:*)",
+            "Bash(aws ec2 describe-instances:*)",
+            "Bash(terraform apply)",
+            "Bash(terraform plan -out=x)",
+            "Bash(brew install:*)",
+            "Bash(git branch -D x)",
+            "Bash(git branch:*)",
+            "Bash(git branch new)",
+            "Bash(git remote add x y)",
+            "Bash(git config x y)",
+            "Bash(./x --version)",
+            "Bash(python3 --version x)",
+            "Bash(python3 --version:*)",
+            "Bash(go env -w A=b)",
+            "Bash(diff:*)",
+            "Bash(date; rm x)",
+        ] {
+            assert!(
+                classify_rule(rule).level.is_at_least(RiskLevel::High),
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_can_do_more_than_read_is_risky() {
+        for rule in [
+            "Bash(cat:*)",
+            "Bash(cat *)",
+            "Bash(head -5 *)",
+            "Bash(tail:*)",
+            "Bash(grep:*)",
+            "Bash(rg:*)",
+            "Bash(jq:*)",
+            "Bash(ls | cat *)",
+            "Bash(git diff --output=/tmp/x)",
+            "Bash(git log '--output=x')",
+            "Bash(git diff --ext-diff)",
+            "Bash(rg --pre ./x.sh foo)",
+            "Bash(rg --pre=./x.sh foo)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::High, "{rule}");
+        }
+        for rule in [
+            "Bash(cat)",
+            "Bash(rg --pretty foo)",
+            "Bash(git diff --stat)",
+            "Bash(wc:*)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::Medium, "{rule}");
+        }
+    }
+
+    #[test]
+    fn reading_a_whole_home_folder_is_risky() {
+        for rule in [
+            "Read(~/**)",
+            "Read(~)",
+            "Read(~/**/*.md)",
+            "Read(/**)",
+            "Read(//**)",
+            "Read(//Users/**)",
+            "Read(//Users/me/**)",
+            "Read(//home/me/)",
+            "Read($HOME/**)",
+            r"Read(C:\Users\me\**)",
+            "Read(//c/Users/**)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::High, "{rule}");
+        }
+        for rule in [
+            "Read(src/**)",
+            "Read(./**)",
+            "Read(**/*.rs)",
+            "Read(~/code/**)",
+            "Read(//Users/me/code/**)",
+            "Read(//tmp/**)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::Low, "{rule}");
+        }
+    }
+
+    #[test]
+    fn commands_that_only_read_stay_lower_risk() {
+        for rule in [
+            "Bash(ls)",
+            "Bash(ls:*)",
+            "Bash(ls *)",
+            "Bash(git status*)",
+            "Bash(cat README.md)",
+            "Bash(echo hello)",
+            "Bash(npm test)",
+            "Bash(git log | head -5)",
+            "Bash(git status && git diff:*)",
+            "Bash(ls 2>/dev/null)",
+            "Bash(ls &> /dev/null)",
+            "Bash(ls 2>&1 | wc -l)",
+            "Bash(ls;)",
+            "Bash(grep -E 'a|b > c' x)",
+            r#"Bash(grep "a\"|b" x)"#,
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::Medium, "{rule}");
+        }
+    }
+
+    #[test]
+    fn commands_that_read_secrets_are_critical() {
+        for rule in [
+            "Bash(cat ~/.ssh/id_rsa)",
+            "Bash(head -1 ~/.aws/credentials)",
+            r"PowerShell(cat C:\Users\me\.ssh\id_rsa)",
+            "Bash(ls && cat .env)",
+            "Bash(cat .env.example .env)",
+            "Bash(git show HEAD:.env)",
+        ] {
+            assert_eq!(classify_rule(rule).level, RiskLevel::Critical, "{rule}");
+        }
     }
 
     #[test]

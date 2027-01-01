@@ -503,11 +503,12 @@ fn awkward_rules_still_read_like_sentences() {
     fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
     let text = home.ok(&["scan"]);
     // Only the risky commands carry the mark.
-    assert!(
-        text.contains("! Run a command allowctl can't name, nohup\n")
-            || text.contains("! Run nohup, a command allowctl can't name\n"),
-        "{text}"
-    );
+    for line in [
+        "! Run a command allowctl can't name\n",
+        "! Keep running after the chat ends (nohup)\n",
+    ] {
+        assert!(text.contains(line), "missing {line} in {text}");
+    }
     assert!(text.contains("- Run git status, ls\n"), "{text}");
     assert_eq!(text.matches("Read files in /tmp\n").count(), 1, "{text}");
     assert!(text.contains("Change files in src\n"), "{text}");
@@ -522,7 +523,7 @@ fn unreadable_settings_are_never_described_as_safe() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("! allowctl can't read"), "{text}");
     assert!(!text.contains("pre-approved"), "{text}");
-    assert!(!text.contains("good shape"), "{text}");
+    assert!(!text.contains("Nothing risky found"), "{text}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("nothing was changed"));
 }
 
@@ -576,7 +577,7 @@ fn a_safe_setup_is_left_alone() {
     for safe in ["{}", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#] {
         fs::write(&settings, safe).unwrap();
         let text = home.ok(&[]);
-        assert!(text.contains("You're in good shape"), "{safe}: {text}");
+        assert!(text.contains("Nothing risky found"), "{safe}: {text}");
     }
     for risky in [
         r#"{"permissions":{"allow":["Bash(rm:*)","Bash(ls:*)"]}}"#,
@@ -585,7 +586,7 @@ fn a_safe_setup_is_left_alone() {
     ] {
         fs::write(&settings, risky).unwrap();
         let text = home.ok(&[]);
-        assert!(!text.contains("good shape"), "{risky}: {text}");
+        assert!(!text.contains("Nothing risky found"), "{risky}: {text}");
     }
     fs::write(
         &settings,
@@ -597,6 +598,467 @@ fn a_safe_setup_is_left_alone() {
         text.contains("  ! Delete files (rm)\n  ! Publish your code (git push)\n    and 2 lower-risk things\n"),
         "{text}"
     );
+}
+
+/// Each of these starts with a command that, alone, would be harmless.
+#[test]
+fn a_risky_permission_never_gets_the_all_clear() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    for rule in [
+        "cat ~/.ssh/id_rsa",
+        "echo x > ~/.zshrc",
+        "git status && git push:*",
+        "npm test && rm x",
+        "npm run test; rm x",
+        "lsyncd:*",
+        "gh pr merge:*",
+        "yarn deploy",
+        "npm run build:prod && rm x",
+        "git diff --output=x",
+        "rg --pre ./x.sh foo",
+        "npm run deploy:*",
+        "npm run release:prod",
+    ] {
+        let rules = format!(r#"{{"permissions":{{"allow":["Bash({rule})"]}}}}"#);
+        fs::write(&settings, rules).unwrap();
+        let text = home.ok(&[]);
+        assert!(!text.contains("Nothing risky found"), "{rule}: {text}");
+        assert!(text.contains("  ! "), "{rule}: {text}");
+        // So "Ask me first" covers it.
+        assert!(text.contains("must ask you about first"), "{rule}: {text}");
+    }
+    fs::write(&settings, r#"{"permissions":{"allow":["Read(~/**)"]}}"#).unwrap();
+    let text = home.ok(&[]);
+    assert!(text.contains("  ! Read files in ~\n"), "{text}");
+    assert!(!text.contains("Nothing risky found"), "{text}");
+    for rule in [
+        "npm test",
+        "npm run test:*",
+        "npm run build:prod",
+        "yarn lint",
+        "git log | head -5",
+        "date",
+        "gh pr list",
+        "kubectl get:*",
+        "brew list",
+    ] {
+        let rules = format!(r#"{{"permissions":{{"allow":["Bash({rule})"]}}}}"#);
+        fs::write(&settings, rules).unwrap();
+        let text = home.ok(&[]);
+        assert!(text.contains("Nothing risky found"), "{rule}: {text}");
+    }
+}
+
+/// The risky ones come in two kinds, and "Ask me first" is for the first.
+#[test]
+fn what_is_worth_knowing_is_kept_apart_from_what_needs_asking() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    fs::write(
+        &settings,
+        r#"{"permissions":{"allow":["Bash(mkdir:*)","Bash(rm:*)","Bash(git add:*)","Bash(cat:*)","Bash(cargo test:*)","Bash(ls:*)","WebSearch"]}}"#,
+    )
+    .unwrap();
+    let text = home.ok(&[]);
+    assert!(
+        text.contains(
+            "  ! Delete files (rm)\n  Worth knowing: search the web, cat, cargo test, git add, mkdir\n  and 1 lower-risk thing\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(text.matches("  ! ").count(), 1, "{text}");
+    let scan = home.ok(&["scan"]);
+    for line in [
+        "  ! Delete files (rm)\n",
+        "  * Read any file (cat)\n",
+        "  * Create files and folders (mkdir)\n",
+        "  - Run ls\n",
+        "* is worth knowing, and usually fine.\n",
+    ] {
+        assert!(scan.contains(line), "missing {line} in {scan}");
+    }
+
+    // With nothing to ask about, it doesn't ask. It doesn't say all is clear either.
+    for rule in ["cat:*", "cargo build:*", "git commit:*", "grep:*"] {
+        let rules = format!(r#"{{"permissions":{{"allow":["Bash({rule})"]}}}}"#);
+        fs::write(&settings, rules).unwrap();
+        let text = home.ok(&[]);
+        assert!(text.contains("  Worth knowing: "), "{rule}: {text}");
+        assert!(text.contains("Nothing here is urgent."), "{rule}: {text}");
+        assert!(!text.contains("Nothing risky found"), "{rule}: {text}");
+        assert!(!text.contains("  ! "), "{rule}: {text}");
+    }
+    // A command that is dangerous as written is never only worth knowing.
+    fs::write(
+        &settings,
+        r#"{"permissions":{"allow":["Bash(chmod 777 x)"]}}"#,
+    )
+    .unwrap();
+    assert!(home.ok(&[]).contains("  ! Change who can use your files"));
+}
+
+impl Home {
+    fn allow(&self, rules: &[&str]) {
+        let settings = serde_json::json!({ "permissions": { "allow": rules } });
+        fs::write(
+            self.root.join(".claude/settings.json"),
+            settings.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Has Claude Code ask about each of its rules, as "Ask me first" does.
+    fn ask_about_all(&self) -> String {
+        let scan: serde_json::Value = serde_json::from_str(&self.ok(&["scan", "--json"])).unwrap();
+        let mut args = vec!["revoke", "--ask", "--yes"];
+        for rule in scan["agents"][0]["permissions"].as_array().unwrap() {
+            args.extend(["--grant", rule["id"].as_str().unwrap()]);
+        }
+        self.ok(&args)
+    }
+}
+
+#[test]
+fn someone_who_chose_ask_first_is_told_so_and_sold_nothing() {
+    let home = Home::new();
+    home.allow(&["Bash(rm:*)", "Bash(git push:*)", "Edit"]);
+    let done = home.ask_about_all();
+    assert!(
+        done.contains("Claude Code will ask you first about ") && done.contains("changing files."),
+        "{done}"
+    );
+    let text = home.ok(&[]);
+    for name in ["rm", "git push", "changing files"] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Claude Code now asks you first about "))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(line.contains(name), "{text}");
+    }
+    assert!(
+        text.contains("so you're done. To undo: allowctl undo"),
+        "{text}"
+    );
+    assert!(!text.contains("readonly"), "{text}");
+
+    home.ok(&["undo", "--yes"]);
+    assert!(!home.ok(&[]).contains("now asks you"));
+}
+
+/// It is only said while it is true.
+#[test]
+fn the_ending_is_not_claimed_when_something_else_answers() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    home.allow(&["Bash(git push:*)"]);
+    home.ask_about_all();
+    assert!(home.ok(&[]).contains("now asks you first about git push."));
+    for later in [
+        // A broader rule, the same rule again, and modes that answer for the person.
+        r#"{"permissions":{"allow":["Bash(git:*)"]}}"#,
+        r#"{"permissions":{"allow":["Bash(git push:*)"]}}"#,
+        r#"{"permissions":{"allow":["Bash"]}}"#,
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+        r#"{"permissions":{"defaultMode":"auto"}}"#,
+        r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+    ] {
+        fs::write(&settings, later).unwrap();
+        let text = home.ok(&[]);
+        assert!(!text.contains("now asks you"), "{later}: {text}");
+    }
+}
+
+#[test]
+fn ask_first_is_offered_for_more_than_commands() {
+    let home = Home::new();
+    for rule in [
+        "Edit",
+        "Edit(~/.zshrc)",
+        "WebFetch",
+        "mcp__github__create_issue",
+    ] {
+        home.allow(&[rule]);
+        let text = home.ok(&[]);
+        assert!(text.contains("must ask you about first"), "{rule}: {text}");
+    }
+    // Claude Code never asks before it reads the project, so that isn't promised.
+    home.allow(&["Read"]);
+    let done = home.ask_about_all();
+    assert!(
+        done.contains("ask you first about reading files outside the project."),
+        "{done}"
+    );
+}
+
+#[test]
+fn changing_the_project_is_only_worth_knowing() {
+    let home = Home::new();
+    for rule in [
+        "Edit(src/**)",
+        "Write(./docs/*.md)",
+        "Edit(/src/**)",
+        "Agent",
+        "Bash(eslint:*)",
+    ] {
+        home.allow(&[rule]);
+        let text = home.ok(&[]);
+        assert!(text.contains("Worth knowing: "), "{rule}: {text}");
+        assert!(!text.contains("  ! "), "{rule}: {text}");
+    }
+    for rule in [
+        "Edit",
+        "Edit(**)",
+        "Edit(~/.zshrc)",
+        "Edit(~/**)",
+        "Edit(//etc/**)",
+        "Edit(../**)",
+        "Edit(src/../../x)",
+        "Edit(.git/hooks/**)",
+        "Edit(.github/workflows/**)",
+        "Edit(.env)",
+    ] {
+        home.allow(&[rule]);
+        let text = home.ok(&[]);
+        assert!(text.contains("  ! "), "{rule}: {text}");
+    }
+}
+
+const MANY: [&str; 12] = [
+    "rm",
+    "git push",
+    "curl",
+    "python3",
+    "git reset",
+    "npm install",
+    "mv",
+    "ssh",
+    "psql",
+    "terraform",
+    "docker run",
+    "sudo",
+];
+
+fn allow_many(home: &Home) {
+    let rules: Vec<String> = MANY
+        .iter()
+        .map(|name| format!("\"Bash({name}:*)\""))
+        .collect();
+    let rules = format!(r#"{{"permissions":{{"allow":[{}]}}}}"#, rules.join(","));
+    fs::write(home.root.join(".claude/settings.json"), rules).unwrap();
+}
+
+#[test]
+fn the_first_screen_stops_at_five_warnings_and_says_so() {
+    let home = Home::new();
+    allow_many(&home);
+    let text = home.ok(&[]);
+    assert!(
+        text.contains("  ! and 7 more. See them all: allowctl scan\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("  ! ").count(), 6, "{text}");
+    // The most serious are the ones that stay.
+    for line in ["! Run as administrator (sudo)", "! Delete files (rm)"] {
+        assert!(text.contains(line), "missing {line} in {text}");
+    }
+    let scan = home.ok(&["scan"]);
+    assert_eq!(scan.matches("  ! ").count(), 12, "{scan}");
+    assert!(!scan.contains(" more. See them all"), "{scan}");
+
+    // Five is not cut.
+    fs::write(
+        home.root.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Bash(rm:*)","Bash(git push:*)","Bash(curl:*)","Bash(python3:*)","Bash(mv:*)"]}}"#,
+    )
+    .unwrap();
+    let text = home.ok(&[]);
+    assert_eq!(text.matches("  ! ").count(), 5, "{text}");
+    assert!(!text.contains("See them all"), "{text}");
+}
+
+#[test]
+fn every_change_is_shown_before_it_is_made() {
+    let home = Home::new();
+    allow_many(&home);
+    let scan: serde_json::Value = serde_json::from_str(&home.ok(&["scan", "--json"])).unwrap();
+    let ids: Vec<&str> = scan["agents"][0]["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["id"].as_str().unwrap())
+        .collect();
+    let mut args = vec!["revoke", "--ask", "--dry-run"];
+    for id in &ids {
+        args.extend(["--grant", id]);
+    }
+    let plan = home.ok(&args);
+    for name in MANY {
+        assert!(
+            plan.contains(&format!("  - Run {name}, with any options\n")),
+            "missing {name} in {plan}"
+        );
+    }
+    assert!(!plan.contains("more"), "{plan}");
+
+    let config: String = (0..15)
+        .map(|n| {
+            let path = home.root.join(format!("gone{n}"));
+            format!(
+                "[projects.'{}']\ntrust_level = \"trusted\"\n",
+                path.display()
+            )
+        })
+        .collect();
+    let home = home.with_codex(&config);
+    let plan = home.ok(&["tidy", "--dry-run"]);
+    assert!(plan.contains("15 folders"), "{plan}");
+    for n in 0..15 {
+        assert!(
+            plan.contains(&format!("gone{n}\n")),
+            "missing gone{n} in {plan}"
+        );
+    }
+}
+
+/// A warning with no reason is only noise.
+#[test]
+fn every_risky_command_says_why() {
+    let home = Home::new();
+    fs::write(
+        home.root.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Bash(cat ~/.ssh/id_rsa)","Bash(git reset --hard:*)","Bash(terraform destroy:*)","Bash(cargo build:*)","Bash(git status && git push)","Bash(frobnicate:*)"]}}"#,
+    )
+    .unwrap();
+    let text = home.ok(&[]);
+    for line in [
+        "! Read your passwords and keys (cat …)\n",
+        "! Throw away your changes (git reset …)\n",
+        "! Change your live services (terraform …)\n",
+        "  Worth knowing: cargo build\n",
+        "! Publish your code (git status …)\n",
+        "! Run commands allowctl doesn't know (frobnicate)\n",
+    ] {
+        assert!(text.contains(line), "missing {line} in {text}");
+    }
+    // The reason gives away nothing the rule keeps private.
+    assert!(!text.contains("id_rsa") && !text.contains(".ssh"), "{text}");
+}
+
+/// `Bash(2)` allows nothing real, so it is clutter, not a command.
+#[test]
+fn a_leftover_rule_is_named_as_one() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    fs::write(
+        &settings,
+        r#"{"permissions":{"allow":["Bash(2)","Bash(nohup:*)","Bash(2 && rm x)"]}}"#,
+    )
+    .unwrap();
+    for args in [&[][..], &["scan"]] {
+        let text = home.ok(args);
+        assert!(
+            text.contains(
+                "  Note: 2 is a leftover rule, not a real command. To clean up: allowctl revoke\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Run 2, "), "{text}");
+        // One that goes on to do something is still a command.
+        assert!(text.contains("! Delete files (2 …)"), "{text}");
+    }
+
+    // Alone, it is no risk.
+    fs::write(&settings, r#"{"permissions":{"allow":["Bash(2)"]}}"#).unwrap();
+    let text = home.ok(&[]);
+    assert!(text.contains("Nothing risky found"), "{text}");
+    assert!(text.contains("2 is a leftover rule"), "{text}");
+}
+
+#[test]
+fn help_opens_with_the_commands_that_matter() {
+    let home = Home::new();
+    let help = home.ok(&["--help"]);
+    let listed = help.split("Commands:").nth(1).unwrap();
+    let listed = listed.split("Options:").next().unwrap();
+    let names: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(names, ["undo", "help"], "{help}");
+    // The others are named once, and each still explains itself.
+    let more = help.split("More commands: ").nth(1).unwrap();
+    let more = more.split('.').next().unwrap();
+    assert_eq!(more.split(", ").count(), 8, "{help}");
+    for name in more.split(", ") {
+        assert!(home.ok(&["help", name]).contains("Usage:"), "{name}");
+    }
+}
+
+#[test]
+fn folders_that_are_gone_are_pointed_out_on_the_first_screen() {
+    let trust = |home: &Home, names: &[&str]| {
+        let config: String = names
+            .iter()
+            .map(|name| {
+                let path = home.root.join(name);
+                format!(
+                    "[projects.'{}']\ntrust_level = \"trusted\"\n",
+                    path.display()
+                )
+            })
+            .collect();
+        fs::write(home.codex(), config).unwrap();
+        home.ok(&[])
+    };
+    let home = Home::new().with_codex("");
+    let text = trust(&home, &["project"]);
+    assert!(!text.contains("allowctl tidy"), "{text}");
+    let text = trust(&home, &["project", "gone"]);
+    assert!(
+        text.contains(
+            "  Note: Codex trusts 1 folder that no longer exists. To clean up: allowctl tidy\n"
+        ),
+        "{text}"
+    );
+    let text = trust(&home, &["gone", "lost"]);
+    assert!(
+        text.contains("Codex trusts 2 folders that no longer exist."),
+        "{text}"
+    );
+    home.ok(&["tidy", "--yes"]);
+    assert!(!home.ok(&[]).contains("allowctl tidy"));
+}
+
+#[test]
+fn taking_a_leftover_rule_away_says_so() {
+    let home = Home::new();
+    let settings = home.root.join(".claude/settings.json");
+    let rules = r#"{"permissions":{"allow":["Bash(2)","Bash(nohup:*)"]}}"#;
+    fs::write(&settings, rules).unwrap();
+    let scan: serde_json::Value = serde_json::from_str(&home.ok(&["scan", "--json"])).unwrap();
+    let claude = &scan["agents"][0];
+    let ids: Vec<&str> = claude["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2, "{claude}");
+    let mut args = vec!["revoke", "--ask", "--yes"];
+    for id in &ids {
+        args.extend(["--grant", id]);
+    }
+    let text = home.ok(&args);
+    assert!(
+        text.contains("This also cleans up: 2 is a leftover rule, not a real command."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Claude Code will ask you before nohup. The leftover rule is gone."),
+        "{text}"
+    );
+    assert!(!home.settings().contains("Bash"), "{}", home.settings());
 }
 
 #[test]

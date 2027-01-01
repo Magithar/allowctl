@@ -121,6 +121,30 @@ fn shows_what_opencode_allows_by_default() {
 }
 
 #[test]
+fn read_only_with_web_access_is_said_once() {
+    let fixture = Fixture::new();
+    fixture.write("opencode.jsonc", CONFIG);
+    fixture.text(&["readonly", "--yes"]);
+    let text = fixture.text(&[]);
+    assert!(
+        text.contains("OpenCode is read-only: it can read files and use the web, but not run commands or change files."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("without asking you") && !text.contains("Open any website"),
+        "{text}"
+    );
+    // The full list still has what the sentence leaves out.
+    let scan = fixture.text(&["scan"]);
+    assert!(
+        scan.contains(
+            "It can also do this without asking you:\n\n  - Read files outside the project"
+        ),
+        "{scan}"
+    );
+}
+
+#[test]
 fn readonly_then_undo_keeps_the_file_byte_for_byte() {
     let fixture = Fixture::new();
     fixture.write("opencode.jsonc", CONFIG);

@@ -22,6 +22,7 @@ macro_rules! say {
 mod card;
 mod output;
 mod plain;
+mod reason;
 mod serve;
 mod setup;
 
@@ -46,7 +47,11 @@ use output::{
     name = "allowctl",
     version,
     about = "See what your AI coding agents can do, and make them ask first or read-only",
-    after_help = "Run allowctl on its own to get started.",
+    // The rest work the same, but one list of ten hides the two that matter.
+    after_help = "Run allowctl on its own to get started.\n\n\
+More commands: scan, readonly, off, revoke, tidy, verify, setup, completions.\n\
+What each one does: allowctl help <command>, or\n\
+https://github.com/Magithar/allowctl/blob/main/docs/reference.md#commands",
     long_about = "See what your AI coding agents can do without asking you, and make them ask first or \
 read-only. \
 allowctl shows each change first and can undo it. It edits settings files only: it does not sign \
@@ -63,7 +68,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Show what your agents can do")]
+    #[command(hide = true, about = "Show what your agents can do")]
     Scan {
         #[arg(long, help = "Scan every supported agent")]
         all: bool,
@@ -96,7 +101,7 @@ enum Command {
         #[arg(long, value_parser = parse_agent, help = "Inspect one agent")]
         agent: Option<AgentId>,
     },
-    #[command(about = "Like readonly, and also no web access")]
+    #[command(hide = true, about = "Like readonly, and also no web access")]
     Off {
         #[arg(long, help = "Restrict every installed supported agent (the default)")]
         all: bool,
@@ -110,6 +115,7 @@ enum Command {
         yes: bool,
     },
     #[command(
+        hide = true,
         about = "Let agents look but not touch: no commands or file changes",
         alias = "read-only"
     )]
@@ -125,7 +131,10 @@ enum Command {
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Pick what your agents must ask about first, or never do")]
+    #[command(
+        hide = true,
+        about = "Pick what your agents must ask about first, or never do"
+    )]
     Revoke {
         #[arg(
             long = "grant",
@@ -142,14 +151,17 @@ enum Command {
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Stop Codex trusting folders that no longer exist")]
+    #[command(
+        hide = true,
+        about = "Stop Codex trusting folders that no longer exist"
+    )]
     Tidy {
         #[arg(long, help = "Show the plan without changing anything")]
         dry_run: bool,
         #[arg(long, help = "Apply without an interactive confirmation")]
         yes: bool,
     },
-    #[command(about = "Check that restrictions are still in place")]
+    #[command(hide = true, about = "Check that restrictions are still in place")]
     Verify {
         #[arg(long, value_parser = parse_agent, help = "Verify one targeted agent")]
         agent: Option<AgentId>,
@@ -172,6 +184,7 @@ enum Command {
     #[command(hide = true, about = "Show what changed since the previous scan")]
     Diff,
     #[command(
+        hide = true,
         about = "Connect allowctl to Claude Code, Codex, and OpenCode, to approve changes there"
     )]
     Setup {
@@ -189,7 +202,7 @@ restrict, and verify; restricting needs your approval in the agent. It cannot re
 `allowctl setup` has connected it."
     )]
     Serve,
-    #[command(about = "Generate a shell completion script")]
+    #[command(hide = true, about = "Generate a shell completion script")]
     Completions {
         #[arg(value_enum, help = "Shell to generate completions for")]
         shell: Shell,
@@ -605,16 +618,26 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let offer = worth_asking(&report);
+    if offer.as_ref().is_none_or(|offer| offer.ids.is_empty()) {
+        if let Some(asking) = asking_first(ctx, store)? {
+            return finish(&report, offer.and_then(|offer| offer.except), &asking);
+        }
+    }
     // Nobody needs to be sold a fix for a problem they don't have.
     if plain::in_good_shape(&report) {
-        say!("You're in good shape. To lock your agents down anyway: allowctl readonly");
+        say!("Nothing risky found in your saved permissions. To lock your agents down anyway: allowctl readonly");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if plain::nothing_urgent(&report) {
+        say!("Nothing here is urgent. To take any of it back: allowctl revoke");
         return Ok(ExitCode::SUCCESS);
     }
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         print_next(&report);
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(card::WorthAsking { ids, except }) = worth_asking(&report) {
+    if let Some(card::WorthAsking { ids, except }) = offer {
         if ids.is_empty() {
             // Where its mode allows anything, one command is not the point.
             let free = !plain::skips_prompts(&report).is_empty();
@@ -641,7 +664,62 @@ fn start(ctx: &DiscoveryContext, store: &Store, view: View) -> Result<ExitCode> 
     apply_prepared(ctx, store, &prepared, false, false, view)
 }
 
-/// The risky commands Claude Code can be told to ask about.
+/// The "Ask me first" changes that are still in place, by name.
+fn asking_first(ctx: &DiscoveryContext, store: &Store) -> Result<Option<Vec<String>>> {
+    let mut names = Vec::new();
+    for change in store.changes_in_force()? {
+        let Some(what) = change.what.as_ref() else {
+            continue;
+        };
+        if what.starts_with(plain::ASK_FIRST)
+            && allowctl_policy::verify_applied(ctx, store, &change)?.passed()
+        {
+            names.push(what.clone());
+        }
+    }
+    Ok((!names.is_empty()).then_some(names))
+}
+
+/// For someone who chose "Ask me first" and has nothing left to choose: what that
+/// does for them, and no new offer.
+fn finish(
+    report: &ScanReport,
+    except: Option<(String, &'static str)>,
+    asking: &[String],
+) -> Result<ExitCode> {
+    let claude = report
+        .installed_agents()
+        .find(|scan| scan.agent == AgentId::ClaudeCode);
+    // Its mode or sandbox, or a rule that came later, can answer for the person.
+    let asks = except.is_none()
+        && claude.is_some_and(|scan| {
+            matches!(
+                scan.settings.get("defaultMode").map(String::as_str),
+                None | Some("default" | "plan")
+            ) && scan
+                .settings
+                .get("sandbox.autoAllowBashIfSandboxed")
+                .map(String::as_str)
+                != Some("true")
+        });
+    if let Some(names) = plain::asks_about(asking).filter(|_| asks) {
+        say!(
+            "{}",
+            output::safe(&format!("Claude Code now asks you first about {names}."))
+        );
+    }
+    if let Some((names, why)) = except {
+        say!("{}", output::safe(&cannot_ask(&names, why)));
+    }
+    if plain::nothing_urgent(report) {
+        say!("Nothing else here is urgent, so you're done. To undo: allowctl undo");
+    } else {
+        say!("To make your agents read-only too: allowctl readonly\nTo undo: allowctl undo");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What Claude Code can be told to ask about.
 fn worth_asking(report: &ScanReport) -> Option<card::WorthAsking> {
     report
         .installed_agents()
@@ -687,13 +765,8 @@ enum Choice {
 }
 
 fn choose(report: &ScanReport) -> Result<Choice> {
-    // Asking first is about Claude Code's commands. Where there is more, say so.
-    let about = report
-        .installed_agents()
-        .any(|scan| scan.agent == AgentId::ClaudeCode && !plain::only_commands(scan));
     say!(
-        "  1. Ask me first{}{}",
-        if about { " about commands" } else { "" },
+        "  1. Ask me first{}",
         if report.installed_agents().count() == 1 {
             ""
         } else {
@@ -934,7 +1007,7 @@ fn pick(ctx: &DiscoveryContext, ask: bool, view: View) -> Result<Option<(Vec<Str
     let risky: Vec<usize> = choices
         .iter()
         .enumerate()
-        .filter(|(_, (_, rules))| rules.iter().any(|rule| plain::is_risky(rule)))
+        .filter(|(_, (_, rules))| rules.iter().any(|rule| plain::needs_asking(rule)))
         .map(|(place, _)| place)
         .collect();
     let show = |places: std::ops::Range<usize>| {

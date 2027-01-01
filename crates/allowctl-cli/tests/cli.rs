@@ -616,6 +616,33 @@ fn the_card_names_each_command_to_ask_about_and_one_can_be_chosen() {
     assert!(!left.to_string().contains("nohup"));
 }
 
+/// What the card offers is what "Ask me first" takes: nothing that is only worth knowing.
+#[test]
+fn ask_first_leaves_what_is_only_worth_knowing() {
+    let fixture = Fixture::new();
+    fixture.write_claude(
+        r#"{"permissions":{"allow":["Bash(rm:*)","Bash(git push:*)","Bash(git add:*)","Bash(grep:*)","Bash(mkdir:*)"]}}"#,
+    );
+    let problem = card_problem(&fixture, "risky-commands").expect("risky commands");
+    assert!(
+        problem["text"]
+            .as_str()
+            .unwrap()
+            .contains("2 risky commands"),
+        "{problem}"
+    );
+    fixture.run_ok(&ask_args(&ask_ids(&problem), &["--yes"]));
+    let settings = fs::read_to_string(fixture.claude_settings()).unwrap();
+    assert!(
+        !settings.contains("(rm") && !settings.contains("push"),
+        "{settings}"
+    );
+    for kept in ["git add", "grep", "mkdir"] {
+        assert!(settings.contains(kept), "{settings}");
+    }
+    assert!(card_problem(&fixture, "risky-commands").is_none());
+}
+
 #[test]
 fn ask_first_changes_nothing_unless_every_rule_can_ask() {
     let fixture = Fixture::new();

@@ -48,14 +48,11 @@ allowctl undo
 | Run this | To |
 | --- | --- |
 | `allowctl` | See what your agents can do, and make them ask first or read-only |
-| `allowctl readonly` | Let agents look but not touch |
-| `allowctl off` | Do the same, and also block web access |
-| `allowctl revoke` | Pick what Claude Code must ask about first, or what your agents may never do |
-| `allowctl verify` | Check that the restrictions are still in place |
 | `allowctl undo` | Undo the last change; repeat to undo earlier ones |
-| `allowctl setup` | Approve changes from inside your agent |
 
-Codex works a little differently: see [`readonly` or `off`?](https://github.com/Magithar/allowctl#readonly-or-off)
+For the rest, see [all commands](https://github.com/Magithar/allowctl/blob/main/docs/reference.md#commands).
+
+Codex works a little differently: see [what changes for each agent](https://github.com/Magithar/allowctl/blob/main/docs/reference.md#profiles).
 
 ## Good to know
 

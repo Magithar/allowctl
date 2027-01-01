@@ -5,6 +5,7 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 - [What it covers](#what-it-covers)
 - [Commands](#commands)
 - [Use it from your agent](#use-it-from-your-agent)
+- [See it on a dashboard](#see-it-on-a-dashboard)
 - [Profiles](#profiles): exactly what `off` and `readonly` change, for each agent
 - [Exit codes](#exit-codes)
 - [State and safety](#state-and-safety)
@@ -79,6 +80,31 @@ To disconnect, run `claude mcp remove allowctl -s user` or `codex mcp remove all
 - **OpenCode.** `setup` sets `allowctl_restrict` to `ask`. Choose "Allow once", so that it asks every time; in the app, it is under the small arrow next to "Allow always". OpenCode skips that question when it runs with `--auto`, after you choose "Allow always", or when a project's own settings allow the tool.
 - **Codex.** If `approvals_reviewer` is `auto_review`, a model answers the approval request instead of you, until the restrictions are applied.
 - **Custom locations in Codex.** Codex does not pass every environment variable to MCP servers. `setup` lists the ones you have set (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ALLOWCTL_HOME`); run it again if that changes.
+
+## See it on a dashboard
+
+[modBOARD](https://github.com/Magithar/modboard), a task board for you and your agents, can show what allowctl finds as a card: each problem in one sentence, with its fix.
+
+```text
+Access                                           2 to fix
+
+●  Claude can run 3 risky commands without asking
+   find, nohup and one allowctl can't name
+   Fix: type /permissions in Claude Code
+
+○  Codex still trusts 380 folders that are gone
+   Fix: run allowctl tidy
+
+✓  Gemini and OpenCode are fine
+```
+
+With both installed, add it once:
+
+```sh
+board blocks add access --run "allowctl status --line --card" --title Access
+```
+
+This needs modBOARD 0.16.0 or newer (`npm install --global modboard`). The card itself changes nothing; in the modBOARD panel, buttons can run `allowctl revoke --ask` and `allowctl tidy` for you, with an undo. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
 
 ## Profiles
 
