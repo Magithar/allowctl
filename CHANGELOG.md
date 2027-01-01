@@ -4,6 +4,24 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- `allowctl` no longer says "You're in good shape" when an agent may do something risky. It missed rules such as `Read(~/**)`, `cat:*`, `npm run deploy`, `git diff --output`, and `rg --pre`. When it finds nothing, it now says "Nothing risky found in your saved permissions".
+- Commands that only look, such as `gh pr list`, `date`, or `test -f`, are no longer marked as risky.
+- Every permission that would change is listed before you confirm. A long list was cut after ten.
+- On Windows, `tidy` names the folders it would forget. Each was shown as `…`.
+
+### Changed
+
+- What agents can do comes in two levels: `!` for what is worth being asked about, and "Worth knowing" for the rest of the risky things, such as searching the web, changing files in a project folder, or running `eslint`. "Ask me first", and `risky` in `revoke`, take only those marked `!`.
+- Each risky command comes with the reason in plain words.
+- The first screen shows at most five warnings for each agent, the most serious first. `allowctl scan` lists them all.
+- "Ask me first" covers more than commands: changing files, opening websites, reading files outside the project, and connected tools (MCP).
+- After "Ask me first", `allowctl` says what Claude Code now asks about, for as long as that holds, instead of offering read-only.
+- Common developer tools, such as `tsc`, `eslint`, `pytest`, and `swiftlint`, are recognized, also behind `npx` or `uv run`.
+- `--help` lists only `undo` and `help`, and names the other commands below. They all still work.
+- The README is shorter and says how allowctl differs from an agent's own permissions menu. Other ways to install are in `docs/install.md`, and the modBOARD dashboard is in `docs/reference.md`.
+
 ## [0.2.1] - 2026-12-29
 
 ### Fixed

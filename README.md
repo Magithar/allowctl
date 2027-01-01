@@ -15,11 +15,8 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#your-first-run">First run</a> ·
-  <a href="#prefer-to-click">Use it from your agent</a> ·
-  <a href="#everyday-commands">Commands</a> ·
   <a href="#is-it-safe-to-run">Is it safe?</a> ·
   <a href="#something-not-working">Help</a> ·
-  <a href="#compatibility">Compatibility</a> ·
   <a href="docs/reference.md">Reference</a>
 </p>
 
@@ -48,6 +45,14 @@ It runs only on your computer and needs no account or token. Ready? [Install it]
 
 ---
 
+## Doesn't my agent already have a permissions menu?
+
+Yes, and you should use it. The menu sets how much your agent asks in the chat you're in. `allowctl` is about what you have already said yes to: the saved permissions that every new chat starts with.
+
+Claude Code's `/permissions` also lists saved rules, but only its own. `allowctl` shows all your agents in one place, riskiest first and in plain words, and can undo what it changes. It can't see a mode you pick for a single chat, only the saved default.
+
+---
+
 ## Install
 
 You need [Node.js](https://nodejs.org) 18 or newer. Open a terminal and run:
@@ -56,7 +61,7 @@ You need [Node.js](https://nodejs.org) 18 or newer. Open a terminal and run:
 npm install --global allowctl
 ```
 
-No Node.js? See [more ways to install](#more-ways-to-install).
+No Node.js? See [other ways to install](docs/install.md).
 
 If you later see `command not found`, see [Something not working?](#something-not-working)
 
@@ -79,7 +84,7 @@ allowctl
 Type 1 or 2, or press Enter to leave it as it is:
 ```
 
-"Ask me first" makes Claude Code ask before each risky command; the rest stays as it is. "Read-only" lasts until you undo it. Either way, you see exactly what would change first: type `y` to go ahead, or press Enter to leave everything as it is. If there is a risky command Claude Code can't be told to ask about, `allowctl` says why. If there is none it could ask about, it offers only read-only. If nothing risky is allowed, it says so and leaves you alone.
+"Ask me first" makes Claude Code ask before each thing marked `!`, and tells you if there is one it can't ask about. "Read-only" applies to all your agents and lasts until you undo it. Either way, you see what would change before you say yes.
 
 **3. Start a new chat in your agent.** Chats that are already open keep their old permissions. (OpenCode 2 applies the change right away.)
 
@@ -109,68 +114,14 @@ The agent shows you every change and asks for your approval. If you can choose, 
 
 ## Everyday commands
 
+Two are enough for most people:
+
 | Run this | To |
 | --- | --- |
 | [`allowctl`](#your-first-run) | See what your agents can do, and make them ask first or read-only |
-| [`allowctl readonly`](#readonly-or-off) | Let agents look but not touch |
-| [`allowctl off`](#readonly-or-off) | Do the same, and also block web access |
-| [`allowctl revoke`](docs/reference.md#commands) | Pick from the full list what Claude Code must ask about first, or what your agents may never do |
-| [`allowctl tidy`](docs/reference.md#commands) | Stop Codex trusting folders that no longer exist |
-| [`allowctl verify`](#something-not-working) | Check that the restrictions are still in place |
-| [`allowctl undo`](docs/reference.md#commands) | Undo the last change, after naming it; repeat to undo earlier ones |
-| [`allowctl setup`](#prefer-to-click) | Approve changes from inside your agent |
+| [`allowctl undo`](docs/reference.md#commands) | Undo the last change; repeat to undo earlier ones |
 
-Every command that changes something asks first. Useful extras:
-
-- `--agent claude` changes one agent instead of all of them (also `codex`, `opencode`, or `gemini`).
-- `--dry-run` shows what `readonly` or `off` would do, without doing it.
-- `--details` shows every rule, file, and check.
-
-See [all commands](docs/reference.md#commands).
-
-### `readonly` or `off`?
-
-For Claude Code, OpenCode, and Gemini CLI:
-
-| Your agent can | `readonly` | `off` |
-| --- | --- | --- |
-| Read files | Yes | Yes |
-| Use the web | Yes | No |
-| Run commands | No | No |
-| Change files | No | No |
-| Start other agents | No | No |
-| Use connected tools (MCP) | No | No |
-
-**Codex works differently.** In both modes it can still run commands that only read, and it must ask you before it changes a file or uses the internet from a command. Connected tools are blocked. Its built-in web search is not blocked; after `off`, allowctl reports it if it is on. `off` also stops Codex from trusting your projects.
-
-See [exactly what changes for each agent](docs/reference.md#profiles).
-
----
-
-## See it on a dashboard
-
-[modBOARD](https://github.com/Magithar/modboard), a task board for you and your agents, can show what allowctl finds as a card: each problem in one sentence, with its fix.
-
-```text
-Access                                           2 to fix
-
-●  Claude can run 3 risky commands without asking
-   find, nohup and one allowctl can't name
-   Fix: type /permissions in Claude Code
-
-○  Codex still trusts 380 folders that are gone
-   Fix: run allowctl tidy
-
-✓  Gemini and OpenCode are fine
-```
-
-With both installed, add it once:
-
-```sh
-board blocks add access --run "allowctl status --line --card" --title Access
-```
-
-This needs modBOARD 0.16.0 or newer (`npm install --global modboard`). The card itself changes nothing; in the modBOARD panel, buttons can run `allowctl revoke --ask` and `allowctl tidy` for you, with an undo. "Fine" means allowctl found nothing to fix, not that an agent is fully safe.
+There are [more](docs/reference.md#commands), such as `allowctl revoke` to pick single permissions and `allowctl off` to also block web access.
 
 ---
 
@@ -190,9 +141,9 @@ When something like this is left over, `allowctl` tells you instead of claiming 
 ## Is it safe to run?
 
 - **It asks first.** Every change is shown before you approve it.
-- **It saves a copy first.** Your exact settings are saved before every change, and `undo` puts them back. It undoes one change and never loosens a later one. If a file was edited in the meantime, `undo` takes back only what allowctl changed and keeps the rest. If it can't tell the two apart, it stops and changes nothing.
+- **It saves a copy first.** `undo` puts your settings back and keeps edits you made since.
 - **It stays on your computer.** `allowctl` itself uses no network, account, or tracking. If you use it from inside an agent, that agent's model sees the results.
-- **It hides secrets.** Rules are shown in shortened form. The saved copies can contain secrets from your settings, so only your user account can read them (in `~/.allowctl`), and `undo` deletes the ones it no longer needs.
+- **It hides secrets.** Rules are shown in shortened form, and only your user account can read the saved copies.
 
 More in [state and safety](docs/reference.md#state-and-safety) and the [threat model](docs/threat-model.md).
 
@@ -200,23 +151,19 @@ More in [state and safety](docs/reference.md#state-and-safety) and the [threat m
 
 ## Something not working?
 
-**`command not found: allowctl`**: if you installed with npm, open a new terminal and try again. If you installed with Cargo, your terminal doesn't know where Cargo installs programs. Run this once, then try again (on Linux, use `~/.bashrc` instead of `~/.zshrc`):
+**`command not found: allowctl`**: open a new terminal and try again. Installed with Cargo? See [this fix](docs/install.md#command-not-found-after-installing-with-cargo).
 
-```sh
-echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
-```
-
-**My agent can still do everything**: start a new chat. Then run `allowctl verify`, which answers with one of these:
+**My agent can still do everything**: start a new chat. Then run `allowctl verify`:
 
 | Result | Meaning |
 | --- | --- |
-| `PASS` | The restrictions are in place. If you only removed single permissions, it says that nothing else was checked. |
+| `PASS` | The restrictions are in place. |
 | `INCOMPLETE` | The restrictions are in place, but something outside allowctl's control remains. It lists what. |
 | `FAIL` | Some restrictions are missing. It says what your agents can do again, and which command puts the restrictions back. |
 
-These also set the [exit code](docs/reference.md#exit-codes). After `allowctl undo`, `FAIL` is expected, because the restrictions are gone.
+After `allowctl undo`, `FAIL` is expected, because the restrictions are gone.
 
-**`allowctl setup` says "not connected"**: the reason is printed next to it. Most often, your agents are already read-only, which also blocks allowctl's own connection. Run `allowctl undo`, then `allowctl setup`. [More about `setup`](docs/reference.md#use-it-from-your-agent)
+**`allowctl setup` says "not connected"**: most often, your agents are already read-only, which also blocks allowctl's own connection. Run `allowctl undo`, then `allowctl setup`. [More about `setup`](docs/reference.md#use-it-from-your-agent)
 
 **Something else?** [Open an issue](https://github.com/Magithar/allowctl/issues).
 
@@ -237,67 +184,12 @@ It runs on macOS and Linux. [Windows support](docs/reference.md#platforms) is ex
 
 ---
 
-## More ways to install
-
-**Try it without installing** (Node.js 18 or newer):
-
-```sh
-npx allowctl scan --all
-```
-
-**Without Node.js, on macOS or Linux:** paste this in a terminal. It downloads allowctl from [GitHub Releases](https://github.com/Magithar/allowctl/releases), checks the file, and asks for your password to put it in `/usr/local/bin`:
-
-```sh
-file="allowctl-v0.2.1-$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | sed 's/Darwin/apple-darwin/; s/Linux/unknown-linux-musl/')"
-url="https://github.com/Magithar/allowctl/releases/download/v0.2.1"
-curl -fsSLO "$url/$file.tar.gz" &&
-  curl -fsSL "$url/SHA256SUMS" | grep "$file" | shasum -a 256 -c &&
-  tar -xzf "$file.tar.gz" &&
-  sudo mkdir -p /usr/local/bin &&
-  sudo mv "$file/allowctl" /usr/local/bin/
-```
-
-**Download by hand:** get the archive for your computer from [GitHub Releases](https://github.com/Magithar/allowctl/releases), check it against `SHA256SUMS`, and put the `allowctl` program from it in a folder on your `PATH`. Each archive has a build provenance attestation you can check with `gh attestation verify <archive> --repo Magithar/allowctl`.
-
-<details>
-<summary>macOS says Apple cannot verify the downloaded file</summary>
-
-On macOS, the binaries are not yet signed with an Apple Developer ID. An archive downloaded in a browser is quarantined, and Gatekeeper refuses to run the binary, saying Apple cannot verify it. Installs with npm, `curl`, or `gh release download` do not set the quarantine flag and are not affected. If you downloaded in a browser, check the archive against `SHA256SUMS` first, then remove the quarantine flag from the extracted binary:
-
-```sh
-xattr -d com.apple.quarantine ./allowctl
-```
-
-</details>
-
-| Computer | Archive ends in |
-| --- | --- |
-| Mac, Apple silicon | `aarch64-apple-darwin.tar.gz` |
-| Mac, Intel | `x86_64-apple-darwin.tar.gz` |
-| Linux, arm64 | `aarch64-unknown-linux-musl.tar.gz` |
-| Linux, x64 | `x86_64-unknown-linux-musl.tar.gz` |
-| Windows, arm64 (experimental) | `aarch64-pc-windows-msvc.zip` |
-| Windows, x64 (experimental) | `x86_64-pc-windows-msvc.zip` |
-
-**From source**, with [Rust](https://rustup.rs) 1.89 or newer:
-
-```sh
-cargo install --locked --git https://github.com/Magithar/allowctl allowctl
-```
-
-**From a checkout** of this repository:
-
-```sh
-cargo install --locked --path crates/allowctl-cli
-```
-
-**Agent Skill.** The repository also ships a skill that teaches coding agents to check and reduce permissions, and to change nothing unless you ask. See [skills/README.md](skills/README.md) to install it.
-
----
-
 ## Learn more
 
 - [Reference](docs/reference.md): every command, profile, exit code, and file it reads
+- [Other ways to install](docs/install.md), without Node.js or from source
+- [Show it on a dashboard](docs/reference.md#see-it-on-a-dashboard)
+- [Agent Skill](skills/README.md): teaches coding agents to check and reduce permissions
 - [Architecture](docs/architecture.md) and [threat model](docs/threat-model.md)
 - [Roadmap](docs/tasks.md) and [changelog](CHANGELOG.md)
 
@@ -313,12 +205,6 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 npm test --prefix packages/npm
 node scripts/validate-skills.mjs
-```
-
-Build npm tarballs for one or more Rust targets:
-
-```sh
-./scripts/package-npm.sh aarch64-apple-darwin x86_64-unknown-linux-musl
 ```
 
 See [the npm package](docs/npm-package.md) for how it works and how it is published.

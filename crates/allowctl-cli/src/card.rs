@@ -10,8 +10,8 @@ use allowctl_core::models::{AgentId, AgentScan, Effect, PermissionRule, RiskCate
 use serde::Serialize;
 
 use crate::plain::{
-    commands, inner, is_high, is_risky, is_shell, profile_sandbox, server_name, short_name, word,
-    words,
+    commands, inner, is_high, is_shell, needs_asking, profile_sandbox, server_name, short_name,
+    word, words,
 };
 
 const MAX_NAMES: usize = 6;
@@ -461,22 +461,35 @@ fn problems(scan: &AgentScan, access: &Access) -> Vec<Problem> {
     found
 }
 
-/// Claude Code's rules for risky commands: those it asks about once they are
-/// gone, then those it would still run, because something else allows them or
-/// their file is one allowctl doesn't modify.
+/// Claude Code's rules for commands worth asking about: those it asks about once
+/// they are gone, then those it would still run, because something else allows
+/// them or their file is one allowctl doesn't modify.
 fn askable(scan: &AgentScan) -> (Vec<&PermissionRule>, Vec<&PermissionRule>) {
+    askable_among(scan, is_shell)
+}
+
+fn askable_among(
+    scan: &AgentScan,
+    wanted: impl Fn(&PermissionRule) -> bool,
+) -> (Vec<&PermissionRule>, Vec<&PermissionRule>) {
     if scan.agent != AgentId::ClaudeCode {
         return (Vec::new(), Vec::new());
     }
     let rules: Vec<&PermissionRule> = scan
         .grants()
-        .filter(|rule| rule.effect == Effect::Allow && is_shell(rule) && is_risky(rule))
+        // Being connected is not being pre-approved.
+        .filter(|rule| !matches!(rule.pool.as_str(), "mcp_server" | "plugin") || is_shell(rule))
+        .filter(|rule| rule.effect == Effect::Allow && wanted(rule) && needs_asking(rule))
         .collect();
-    // One in a plugin or in Claude's own list can stand in for any other.
-    if rules.iter().any(|rule| rule.pool != "allow") {
-        return (Vec::new(), rules);
-    }
-    let ids: Vec<String> = rules.iter().map(|rule| rule.id.clone()).collect();
+    // A command in a plugin or in Claude's own list can stand in for any other.
+    let elsewhere = rules
+        .iter()
+        .any(|rule| is_shell(rule) && rule.pool != "allow");
+    let ids: Vec<String> = rules
+        .iter()
+        .filter(|rule| !(elsewhere && is_shell(rule)))
+        .map(|rule| rule.id.clone())
+        .collect();
     let ids = allowctl_policy::claude_would_ask(scan, &ids);
     rules.into_iter().partition(|rule| ids.contains(&rule.id))
 }
@@ -489,7 +502,12 @@ fn ask_first(scan: &AgentScan) -> Vec<Ask> {
     for rule in rules {
         let (name, why) = command_risk(rule);
         match commands.iter_mut().find(|known| known.name == name) {
-            Some(known) => known.ids.push(rule.id.clone()),
+            Some(known) => {
+                known.ids.push(rule.id.clone());
+                if crate::reason::rank(why) < crate::reason::rank(known.why) {
+                    known.why = why;
+                }
+            }
             None => commands.push(Ask {
                 name,
                 why,
@@ -506,75 +524,96 @@ pub(crate) fn command_risk(rule: &PermissionRule) -> (String, &'static str) {
     let Some(command) = target(rule) else {
         return ("any command".to_string(), "");
     };
+    if is_leftover(rule) {
+        let name = command.trim_end_matches([' ', ':', '*']);
+        return (name.to_string(), "not a program, so probably a leftover");
+    }
+    let why = crate::reason::of(rule.specifier.as_deref().unwrap_or(command));
     let name = command.split_whitespace().next().unwrap_or_default();
     let name = name.trim_end_matches(":*");
     if name.is_empty() || !name.starts_with(|first: char| first.is_ascii_alphanumeric()) {
-        return ("one allowctl can't name".to_string(), "");
+        return ("one allowctl can't name".to_string(), why);
     }
-    if name.chars().all(|c| c.is_ascii_digit()) {
-        return (name.to_string(), "not a program, so probably a leftover");
-    }
-    let why = match name {
-        "find" => "can also delete files",
-        "nohup" => "keeps running after the chat ends",
-        "rm" | "rmdir" => "deletes files",
-        "mv" | "cp" => "can overwrite files",
-        "sed" | "tee" => "can change files",
-        "sudo" => "runs as administrator",
-        "chmod" | "chown" => "changes who can use a file",
-        "kill" | "killall" | "pkill" => "stops other programs",
-        "curl" | "wget" => "can send and download files",
-        "ssh" | "scp" | "rsync" => "can reach other computers",
-        "sh" | "bash" | "zsh" | "eval" | "env" | "xargs" | "awk" => "can run any other command",
-        "python" | "python3" | "node" | "ruby" | "perl" | "npx" | "uvx" | "bunx" => {
-            "can run any code"
-        }
-        "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "brew" if !is_script(rule) => {
-            "can install and run packages"
-        }
-        "docker" | "podman" => "can run any program",
-        "git" if pushes(rule) => "can publish your code",
-        "gh" => "can act as you on GitHub",
-        _ => "",
-    };
     (server_name(name), why)
+}
+
+/// A rule such as `Bash(2)`, which names no program: most likely a piece of a
+/// longer command that was approved in parts.
+pub(crate) fn is_leftover(rule: &PermissionRule) -> bool {
+    is_shell(rule)
+        && target(rule).is_some_and(|name| {
+            let name = name.trim_end_matches([' ', ':', '*']);
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_digit())
+        })
 }
 
 /// A rule for one of the project's own scripts, such as `npm run test`. It does
 /// what the project says, so it is not worth a warning of its own.
 pub(crate) fn is_script(rule: &PermissionRule) -> bool {
-    let name = rule
-        .specifier
-        .as_deref()
-        .and_then(allowctl_core::redact::command_name)
-        .unwrap_or_default();
+    rule.specifier.as_deref().is_some_and(names_script)
+}
+
+/// A script whose name says it reaches past the project, such as `npm run deploy`.
+pub(crate) fn goes_live(rule: &PermissionRule) -> bool {
+    rule.specifier.as_deref().is_some_and(names_going_live)
+}
+
+pub(crate) fn names_script(command: &str) -> bool {
+    // `npm test && rm x` does more than the project's script.
+    if !allowctl_adapters::risk::is_single_command(command) {
+        return false;
+    }
+    let name = allowctl_core::redact::command_name(command).unwrap_or_default();
     let mut words = name.split(' ');
     match (words.next(), words.next(), words.next()) {
         (Some("npm" | "pnpm" | "yarn" | "bun"), Some("test" | "start"), _) => true,
         (Some("npm" | "pnpm" | "yarn" | "bun"), Some("run"), Some(script)) => script != "…",
+        // These two also run a script without the `run`.
+        (Some("pnpm" | "yarn"), Some(script), _) => {
+            let task = script.split([':', '-']).next().unwrap_or_default();
+            matches!(
+                task,
+                "build" | "check" | "dev" | "format" | "lint" | "typecheck"
+            )
+        }
         _ => false,
     }
 }
 
-/// `git push`, or all of git.
-fn pushes(rule: &PermissionRule) -> bool {
-    let name = rule
-        .specifier
-        .as_deref()
-        .and_then(allowctl_core::redact::command_name)
-        .unwrap_or_default();
-    name == "git" || name.starts_with("git push")
+pub(crate) fn names_going_live(command: &str) -> bool {
+    names_script(command) && sounds_live(command)
 }
 
-/// What `allowctl` can offer to have Claude Code ask about.
+pub(crate) fn sounds_live(script: &str) -> bool {
+    const WORDS: [&str; 10] = [
+        "deploy",
+        "publish",
+        "release",
+        "ship",
+        "push",
+        "prod",
+        "production",
+        "destroy",
+        "delete",
+        "drop",
+    ];
+    let words: Vec<&str> = script.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    // `build:prod` makes the real thing, and puts it nowhere.
+    let builds = words.contains(&"build");
+    words
+        .iter()
+        .any(|word| WORDS.contains(word) && !(builds && word.starts_with("prod")))
+}
+
+/// Everything worth asking about, commands or not, that `allowctl` can offer to have Claude Code ask about.
 pub(crate) struct WorthAsking {
     pub ids: Vec<String>,
-    /// The risky commands that are not among them, and why.
+    /// Those that are not among them, and why.
     pub except: Option<(String, &'static str)>,
 }
 
 pub(crate) fn worth_asking(scan: &AgentScan) -> WorthAsking {
-    let (mut rules, left) = askable(scan);
+    let (mut rules, left) = askable_among(scan, |_| true);
     rules.sort_by_key(|rule| std::cmp::Reverse(rule.risk.level.rank()));
     WorthAsking {
         ids: rules.iter().map(|rule| rule.id.clone()).collect(),
@@ -590,7 +629,7 @@ pub(crate) fn why_not(
     if rules.is_empty() {
         return None;
     }
-    let names = crate::plain::list(&briefly(rules));
+    let names = crate::plain::sentence(&briefly(rules));
     let why = if by_accept_edits(scan, rules) {
         "it is set to accept edits, which allows that in your project"
     } else if mode(scan) == Some("dontAsk") {
@@ -610,7 +649,7 @@ fn by_accept_edits(scan: &AgentScan, rules: &[&PermissionRule]) -> bool {
 
 fn briefly(rules: &[&PermissionRule]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for name in rules.iter().map(|rule| crate::plain::brief(rule)) {
+    for name in rules.iter().map(|rule| crate::plain::asked(rule)) {
         if !names.contains(&name) {
             names.push(name);
         }

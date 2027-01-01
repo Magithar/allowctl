@@ -126,18 +126,30 @@ fn is_subcommand(word: &str) -> bool {
 
 /// A path with only the parts hidden that could be a credential.
 pub fn path(value: &str) -> String {
+    let windows = is_windows_path(value);
     value
-        .split('/')
-        .map(|part| {
+        .split_inclusive(|ch| ch == '/' || (windows && ch == '\\'))
+        .map(|piece| {
+            let end = piece
+                .strip_suffix('/')
+                .or_else(|| piece.strip_suffix('\\').filter(|_| windows))
+                .unwrap_or(piece)
+                .len();
+            let (part, separator) = piece.split_at(end);
             // Plain words name a folder: `private-notes` is not a password.
             if part.is_empty() || is_wordy(part) {
-                part.to_string()
+                piece.to_string()
             } else {
-                text(part)
+                text(part) + separator
             }
         })
-        .collect::<Vec<_>>()
-        .join("/")
+        .collect()
+}
+
+/// `C:\Users\me` or `\\server\share`. Anywhere else, a backslash is part of a name.
+fn is_windows_path(value: &str) -> bool {
+    value.starts_with("\\\\")
+        || matches!(value.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
 /// Only letters, separators, and numbers of up to four digits, in words short
@@ -223,6 +235,21 @@ mod tests {
         }
         for hidden in ["/x/token-a1b2c3d4", "/x/key=abc"] {
             assert_eq!(path(hidden), "/x/…");
+        }
+        for (windows, shown) in [
+            (r"C:\Users\me\old-app", r"C:\Users\me\old-app"),
+            (
+                r"C:\Users\RUNNER~1\Temp\.tmpAb12\gone0",
+                r"C:\Users\RUNNER~1\Temp\.tmpAb12\gone0",
+            ),
+            (r"\\server\share\app", r"\\server\share\app"),
+            (r"D:\x/app", r"D:\x/app"),
+            (r"C:\x\token-a1b2c3d4\app", r"C:\x\…\app"),
+            (r"C:\x\key=abc", r"C:\x\…"),
+            // Not a Windows path, so the backslash is part of the name.
+            (r"/x/a\b/app", "/x/…/app"),
+        ] {
+            assert_eq!(path(windows), shown);
         }
     }
 
