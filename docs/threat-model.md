@@ -43,7 +43,7 @@
 | Snapshot tampering | Snapshot file hashes are verified before restore. |
 | Secret leakage in output and state | Rule text is held in memory only; output, JSON, scans, receipts, and the audit log carry redacted summaries, ids, and digests. Parser errors omit source lines. MCP env values are never printed; control characters are sanitized. |
 | Secret leakage in snapshots | Snapshots are stored `0600` in `0700` directories and documented as secret-bearing. Their files are deleted once the change was undone. |
-| Unbounded terminal output | Human output is capped; full data is available via `--json`. |
+| Unbounded terminal output | Lists in human output are capped; full data is available via `--json`. What a change would do is never cut, because the user has to approve it. |
 | False claim of enforcement | Residual access is separated from controllable violations; `verify` exits non-zero for residual and human output says `INCOMPLETE`. Managed policy (server cache, MDM, files, requirements), hooks, plugins, extensions, trusted folders, launch profiles, and other authority allowctl cannot read or edit block a PASS. |
 | Hostile config strings (ANSI escapes) | Human output sanitizes control characters except tab. |
 | Invalid JSON/TOML | Parse failure downgrades coverage or aborts mutation; files are never rewritten from a failed parse. |

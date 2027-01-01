@@ -10,6 +10,7 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 - Commands that only look, such as `gh pr list`, `date`, or `test -f`, are no longer marked as risky.
 - Every permission that would change is listed before you confirm. A long list was cut after ten.
 - On Windows, `tidy` names the folders it would forget. Each was shown as `…`.
+- The Agent Skill no longer says that undo refuses when a file was edited since. Undo keeps those edits, so `--force`, which discards them, is not needed.
 
 ### Changed
 

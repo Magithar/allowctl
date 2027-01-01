@@ -31,14 +31,14 @@ Everything `allowctl` does, in detail. New here? Start with the [README](../READ
 
 | Command | Purpose |
 | --- | --- |
-| *(none)* | Show the risky things your agents can do; `scan` lists the rest. In a terminal, offer to have Claude Code ask first or to make them read-only. |
+| *(none)* | Show the risky things your agents can do; `scan` lists the rest. `!` marks what is worth being asked about; "Worth knowing" is for everyday access that could still surprise you. In a terminal, offer to have Claude Code ask first or to make them read-only. |
 | `scan [--agent <id>] [--json]` | Discover agents, sources, permissions, findings, and coverage. |
 | `status [--json]` | Summarized table and highest-risk grants. With `--json`, the same report as `scan`. |
 | `status --line` | One line with what agents can do without asking, for a status bar or dashboard. Does not save the scan. Add `--names` to name the connected MCP servers, or `--card` for a second line of JSON with each problem and its fix, for a dashboard to draw. |
 | `mcp [--agent <id>] [--json]` | Inventory MCP servers with enabled, disabled, or blocked status. |
 | `off` | Deny shell, writes, delegation, MCP, and network; revoke trusted Codex project access. |
 | `readonly` | Preserve reads and network; deny shell, writes, delegation, MCP, and sandbox escalation. |
-| `revoke [--grant <id>]` | Pick permissions to take away from a numbered list, or name them with `--grant` (repeatable), which scripts must do. They are also denied. With `--ask`, Claude Code asks before each use instead: its allow rules are taken away and nothing is denied. It refuses if Claude Code would still not ask, because of a broader rule, the permission mode, or a sandbox set to allow commands. |
+| `revoke [--grant <id>]` | Pick permissions to take away from a numbered list, or name them with `--grant` (repeatable), which scripts must do. In the list, `risky` picks everything marked `!`, and nothing that is only worth knowing. They are also denied. With `--ask`, Claude Code asks before each use instead: its allow rules are taken away and nothing is denied. It refuses if Claude Code would still not ask, because of a broader rule, the permission mode, or a sandbox set to allow commands. |
 | `tidy [--dry-run] [--yes]` | Stop Codex trusting folders that no longer exist. Folders on a disk that may only be unplugged are kept. |
 | `verify [--agent <id>] [--json]` | Check every change you have not undone: re-evaluate its saved checks and rescan for remaining modeled access. A later `off` or `readonly` replaces an earlier one for the same agent. |
 | `undo [--snapshot <id>] [--force] [--yes]` | Undo one change, named before you confirm: the latest one still in place, or the one `--snapshot` names. Later changes stay. If one of them would not hold without this change, nothing is changed, and you are told to undo that one first. Edits made since are kept; a setting that both changed keeps the newer value, and is named. If the edits can't be told apart (the file no longer parses, or the snapshot is from 0.1.1 or older), nothing is changed. `--force` puts the old files back whatever happened since, and names any later change it overwrote. Alias: `restore`. |
@@ -236,7 +236,7 @@ Agent configuration formats change between releases. Newer versions than those l
 
 | Platform | Binary | Status |
 | --- | --- | --- |
-| macOS arm64 and x64 | Yes | Tests run in CI on arm64; live agent checks were run on macOS |
+| macOS arm64 and x64 | Yes | Tests run in CI on x64 (Intel); live agent checks were run on macOS |
 | Linux x64 and arm64 | Yes, statically linked (musl) | Tests run in CI on x64. The binary needs no particular glibc version; the arm64 build was checked on Ubuntu 20.04, Debian 11, and Alpine |
 | Windows x64 and arm64 | Experimental | Tests run in CI on x64, except those for `setup` with Claude Code. No live agent check has been run on Windows, so review every `--dry-run` before applying |
 

@@ -4,12 +4,7 @@ allowctl edits the permission settings of AI coding agents, so a bug in it can l
 
 ## Supported versions
 
-allowctl is a developer preview. Only the latest released version receives security fixes.
-
-| Version | Supported |
-| --- | --- |
-| 0.1.x | Yes |
-| Older | No |
+allowctl is a developer preview. Only the [latest release](https://github.com/Magithar/allowctl/releases/latest) receives security fixes.
 
 ## Reporting a vulnerability
 
@@ -31,7 +26,7 @@ These are in scope and treated as the most serious:
 
 - A false `PASS`: `verify` passes while the agent still has access that allowctl's profile should have removed
 - Secrets from agent configuration appearing in allowctl's output, logs, scans, or audit trail (snapshots hold them by design and are owner-only)
-- `restore` writing outside the files it snapshotted, or not returning them byte for byte
+- `undo` writing outside the files it snapshotted, not returning a file byte for byte when nobody edited it since, or losing newer edits without `--force`
 - allowctl writing through a symlink, or loosening file permissions on its state
 
 Out of scope, as stated in [docs/threat-model.md](docs/threat-model.md):

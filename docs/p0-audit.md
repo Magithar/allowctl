@@ -1,8 +1,8 @@
 # P0 security and release-readiness audit
 
-Date: 2026-10-21. Scope: tasks 001–024, `docs/threat-model.md`, and the gates in `docs/implementation-plan.md`. Tested against Claude Code 2.1.296 and codex-cli 0.155.1 on macOS (aarch64). Every test ran with an isolated `HOME`, `CODEX_HOME`, and `ALLOWCTL_HOME` under a scratch directory. No real user configuration or credentials were read or changed.
+Date: 2026-10-21. Scope: tasks 001–024, `docs/threat-model.md`, and the [acceptance gates](tasks.md#acceptance-gates). Tested against Claude Code 2.1.296 and codex-cli 0.155.1 on macOS (aarch64). Every test ran with an isolated `HOME`, `CODEX_HOME`, and `ALLOWCTL_HOME` under a scratch directory. No real user configuration or credentials were read or changed.
 
-> **Historical record.** This audit covers Claude Code and Codex at the versions above, plus the Claude Code reruns of 2026-10-25. Results are kept as they were recorded; notes marked *Status* say what has changed since, as of 2026-12-24. For current support see the [README](../README.md#compatibility), and for open work [tasks.md](tasks.md).
+> **Historical record.** This audit covers Claude Code and Codex at the versions above, plus the Claude Code reruns of 2026-10-25. Results are kept as they were recorded; notes marked *Status* say what has changed since, as of 2026-12-24. For current support see the [test evidence](reference.md#test-evidence), and for open work [tasks.md](tasks.md).
 
 **Current verdict (after [hardening pass 2](#hardening-pass-2-tasks-054059)):** all P0 gates pass. Every code-level P0 is fixed with regression tests, and 50/50 tests pass. The Claude Code runtime test (058) passed in a real session: read-only mode stopped `Write` and `Bash`, including under both bypass flags. A limited developer preview is justified.
 
@@ -385,7 +385,7 @@ allowctl runs as the user, and the files it edits are owned by the user. Anythin
 ## Known limits (documented, not P0)
 
 - Server-managed policy without a local cache cannot be detected. It applies only to Team and Enterprise logins, and a fetched policy is cached and then detected. Windows registry policy (HKLM/HKCU) is not read; it is not applicable on this platform and is not yet reported on Windows.
-- `codex debug prompt-input` establishes how Codex interprets the configuration in the tested scenarios. It does not guarantee every filesystem or tool execution path. Model-driven `codex exec` had not been run at the time of this audit; see the README compatibility table for the later check on 0.172.0.
+- `codex debug prompt-input` establishes how Codex interprets the configuration in the tested scenarios. It does not guarantee every filesystem or tool execution path. Model-driven `codex exec` had not been run at the time of this audit; see the [test evidence](reference.md#test-evidence) for the later check on 0.172.0.
 - Medium items M3–M6 from pass 1 remain open: empty env vars, a misleading rollback message, unvalidated manifest paths, and `.mcp.json` over-reporting. None of them can produce a false PASS or a disclosure.
 
 ## Is a limited developer preview justified?
