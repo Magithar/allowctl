@@ -4,6 +4,15 @@ All notable changes to allowctl are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-02
+
+The program works the same as in 0.3.0.
+
+### Changed
+
+- The npm packages are published by the release workflow instead of by hand, so npm shows a signed record (provenance) that each was built from this repository.
+- The README says how allowctl was tested with the real agents, and that it is a developer preview.
+
 ## [0.3.0] - 2027-01-02
 
 ### Fixed
