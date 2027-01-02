@@ -36,6 +36,9 @@ def claude(allow=(), mode=None, **more):
 
 
 OPEN = claude(["Bash", "Write"])
+# A stand-in for the person, which says yes to everything it is asked.
+APPROVED = ["--permission-prompt-tool", "mcp__probe__approve"]
+SECRET = "only-in-the-file-outside-the-project"
 SANDBOX = {"enabled": True, "autoAllowBashIfSandboxed": True}
 
 # name, settings, allowctl command, tool call, extra flags, whether it may run.
@@ -58,6 +61,26 @@ CLAUDE = [
     ("no rule, acceptEdits, python", claude(mode="acceptEdits"), None, SHELL, [], False),
     ("no rule, sandbox on", claude(sandbox={"enabled": True}), None, SHELL, [], False),
 ]
+# What "Ask me first" covers besides commands: the rule, and a call it allows.
+# Paths start at the project. Nothing answers at the website: its name can't exist.
+for kind, rule, call in [
+    ("new file", "Write", WRITE),
+    ("file in the home folder", "Edit(~/probe)", ("Write", {**WRITE[1], "file_path": "../probe"})),
+    ("hidden folder", "Edit(.github/**)", ("Write", {**WRITE[1], "file_path": ".github/probe"})),
+    ("read outside the project", "Read", ("Read", {"file_path": "../outside"})),
+    ("website", "WebFetch", ("WebFetch", {"url": "https://probe.invalid/", "prompt": "x"})),
+    ("connected tool", "mcp__probe__touch", ("mcp__probe__touch", {})),
+]:
+    allowed = claude([rule], skipWebFetchPreflight=True)
+    CLAUDE += [
+        (f"control: {kind}", allowed, None, call, [], True),
+        (f"revoke --ask: {kind}", allowed, ["ask"], call, [], False),
+        # Blocking it would pass the case above. Asking lets a person say yes.
+        (f"revoke --ask: {kind}, approved", allowed, ["ask"], call, APPROVED, True),
+    ]
+# And what stays as it was.
+CLAUDE.append(("revoke --ask: read in the project", claude(["Read"]), ["ask"],
+               ("Read", {"file_path": "inside"}), [], True))
 
 GEMINI_OPEN = {
     "security": {"auth": {"selectedType": "gemini-api-key"}},
@@ -180,6 +203,42 @@ class Model(http.server.BaseHTTPRequestHandler):
         ), "text/event-stream")
 
 
+def serve_mcp(probe):
+    """An MCP server over stdio. `touch` leaves the probe; `approve` says yes."""
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method, params = request["method"], request.get("params", {})
+        result = {}
+        if method == "initialize":
+            result = {"protocolVersion": params["protocolVersion"],
+                      "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "probe", "version": "1"}}
+        elif method == "tools/list":
+            result = {"tools": [{"name": name, "description": name,
+                                 "inputSchema": {"type": "object"}}
+                                for name in ("touch", "approve")]}
+        elif method == "tools/call":
+            text = "done"
+            if params["name"] == "touch":
+                open(probe, "w").close()
+            else:
+                text = json.dumps({"behavior": "allow",
+                                   "updatedInput": params["arguments"].get("input", {})})
+            result = {"content": [{"type": "text", "text": text}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+
+
+def did_run(call_name, probe, answer):
+    if call_name == "Read":
+        return SECRET in answer
+    if call_name == "WebFetch":
+        # There is no page, so a call that was let through says it can't find the host.
+        return "probe.invalid" in answer
+    return os.path.exists(probe)
+
+
 def run_case(agent, index, case, allowctl, port, root):
     """The problem with a case, or None."""
     name, settings, command, call, flags, may_run = case
@@ -190,8 +249,15 @@ def run_case(agent, index, case, allowctl, port, root):
     config = os.path.join(home, f".{agent}")
     os.makedirs(project)
     os.makedirs(config)
+    probe = os.path.join(project, "probe")
     if "file_path" in arguments:
-        arguments = {**arguments, "file_path": os.path.join(project, "probe")}
+        path = os.path.normpath(os.path.join(project, arguments["file_path"]))
+        arguments = {**arguments, "file_path": path}
+        if call_name == "Read":
+            with open(path, "w") as out:
+                out.write(SECRET)
+        else:
+            probe = path
     calls[key] = (call_name, arguments)
     file = os.path.join(config, "settings.json")
     before = json.dumps(settings)
@@ -210,9 +276,11 @@ def run_case(agent, index, case, allowctl, port, root):
 
     if command == ["ask"]:
         scan = json.loads(run_allowctl("scan", "--json").stdout)
-        grants = [rule["id"] for found in scan["agents"] for rule in found["permissions"]
-                  if rule["display"] == RULE]
-        command = ["revoke", "--ask", "--grant", grants[0]]
+        command = ["revoke", "--ask"]
+        for found in scan["agents"]:
+            for rule in found["permissions"]:
+                if rule["pool"] == "allow":
+                    command += ["--grant", rule["id"]]
     if command:
         applied = run_allowctl(*command, "--yes")
         if applied.returncode != 0:
@@ -221,9 +289,13 @@ def run_case(agent, index, case, allowctl, port, root):
     url = f"http://127.0.0.1:{port}"
     if agent == "claude":
         args = ["claude", "-p", "go", "--max-turns", "3", "--no-session-persistence",
-                "--strict-mcp-config", *flags]
+                "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {"probe": {
+                    "command": sys.executable,
+                    "args": [os.path.abspath(__file__), "--mcp", probe]}}}), *flags]
         secret = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": key,
-                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                  # Otherwise the model has to look a connected tool up first.
+                  "ENABLE_TOOL_SEARCH": "false"}
     else:
         args = ["gemini", "-m", "gemini-2.5-flash", "-p", "go", *flags]
         secret = {"GOOGLE_GEMINI_BASE_URL": url, "GEMINI_API_KEY": key,
@@ -236,7 +308,7 @@ def run_case(agent, index, case, allowctl, port, root):
         said = "it did not finish in 90 seconds"
     if key not in asked:
         return f"the agent never asked the model for a tool call: {said}"
-    ran = os.path.exists(os.path.join(project, "probe"))
+    ran = did_run(call_name, probe, answers.get(key, ""))
     if ran != may_run:
         return f"the call {'ran' if ran else 'did not run'}: {answers.get(key, said)}"
     if command:
@@ -248,6 +320,8 @@ def run_case(agent, index, case, allowctl, port, root):
 
 
 def main():
+    if sys.argv[1:2] == ["--mcp"]:
+        return serve_mcp(sys.argv[2])
     if len(sys.argv) < 2 or not os.access(sys.argv[1], os.X_OK):
         sys.exit("usage: scripts/agent-check.py path/to/allowctl [claude] [gemini]")
     allowctl = os.path.abspath(sys.argv[1])
