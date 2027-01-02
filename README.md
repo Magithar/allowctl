@@ -2,9 +2,8 @@
 
 <p align="center">
   <a href="https://github.com/Magithar/allowctl/actions/workflows/ci.yml"><img src="https://github.com/Magithar/allowctl/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <a href="https://www.npmjs.com/package/allowctl"><img src="https://img.shields.io/npm/dt/allowctl.svg?label=downloads" alt="Total npm downloads"/></a>
+  <a href="https://www.npmjs.com/package/allowctl"><img src="https://img.shields.io/npm/v/allowctl.svg" alt="Latest npm version"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache 2.0"/></a>
-  <a href="https://rustup.rs"><img src="https://img.shields.io/badge/Rust-1.89%2B-orange.svg" alt="Rust 1.89 or newer"/></a>
 </p>
 
 <p align="center">
@@ -16,6 +15,7 @@
   <a href="#install">Install</a> ·
   <a href="#your-first-run">First run</a> ·
   <a href="#is-it-safe-to-run">Is it safe?</a> ·
+  <a href="#how-we-know-it-works">Proof</a> ·
   <a href="#something-not-working">Help</a> ·
   <a href="docs/reference.md">Reference</a>
 </p>
@@ -41,7 +41,9 @@ Choose "Ask me first", and you get:
 Done. Claude Code will ask you before rm, git push, and curl.
 ```
 
-It runs only on your computer and needs no account or token. Ready? [Install it](#install), then try [your first run](#your-first-run).
+It runs only on your computer and needs no account or token. It is a developer preview: commands may still change before 1.0, and the [changelog](CHANGELOG.md) lists every such change.
+
+Ready? [Install it](#install), then try [your first run](#your-first-run).
 
 ---
 
@@ -148,6 +150,20 @@ When something like this is left over, `allowctl` tells you instead of claiming 
 - **It hides secrets.** Rules are shown in shortened form, and only your user account can read the saved copies.
 
 More in [state and safety](docs/reference.md#state-and-safety) and the [threat model](docs/threat-model.md).
+
+---
+
+## How we know it works
+
+We made the agents read-only, then had them try to change files and run commands anyway:
+
+- **Claude Code:** real sessions could not write files or run commands, even with `--dangerously-skip-permissions`.
+- **Codex and OpenCode:** the real programs, driven by a scripted stand-in for the AI model, were refused when they tried to change files or use a connected tool. OpenCode was refused commands too. Codex can still run commands, but inside its own read-only sandbox.
+- **"Ask me first":** in a separate check with the same kind of stand-in, Claude Code asked before commands, file changes, websites, and connected tools, and went ahead once approved.
+
+These checks ran on specific versions, and none ran on Windows. See [which versions, and what was not tested](docs/reference.md#test-evidence).
+
+You can check the download too. Each archive on [GitHub Releases](https://github.com/Magithar/allowctl/releases) carries a signed record that it was built from this repository. [How to check it](docs/install.md)
 
 ---
 
